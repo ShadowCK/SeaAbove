@@ -139,7 +139,7 @@ namespace UpsideDownFishing
                             if (d < bestD) { bestD = d; best = tf.Agent; bestTank = tf; }
                         }
                 }
-                if (best != null && best != Near) XRInput.Haptic(hand, 0.25f, 0.03f);
+                if (best != null && best != Near) Haptics.Play(hand, Hx.Hover);
                 Near = best;
                 m_NearTank = bestTank;
                 if (Near != null && grip && m_GrabWindow > 0f)
@@ -179,7 +179,7 @@ namespace UpsideDownFishing
             m_HeldTime = 0;
             m_ClosedIconTimer = 0.5f;
             m_ThrashTimer = 0.4f;
-            XRInput.Haptic(hand, 0.7f, 0.12f);
+            Haptics.Play(hand, Hx.Thrash);                  // a live, slippery fish in the palm
             sfx?.Play(SfxBank.Nibble, f.transform.position, 0.6f);
         }
 
@@ -198,15 +198,17 @@ namespace UpsideDownFishing
             if (m_ThrashTimer < -Random.Range(1.2f, 2.6f))
             {
                 m_ThrashTimer = 0.45f;
-                XRInput.Haptic(hand, 0.45f, 0.2f);
+                Haptics.Play(hand, Hx.Thrash, 0.75f);
                 if (Random.value < 0.6f) SplashFx.Drip(f.transform.position);
             }
 
             // upside-down tank: sealed lid, open bottom - fish are lifted up into the water from below
             bool over = aquarium != null && aquarium.IsUnderOpening(f.transform.position);
             aquarium?.SetHighlight(over ? 1f : 0.35f);
-            if (m_HeldFromTank) Hint = over ? "Let go to put it back in the tank" : "Lift it back into the tank from below, or let go here to release it";
-            else Hint = over ? "Let go to drop it in the tank!" : "Lift it into the tank from below to keep it, or let go anywhere to release it";
+            if (m_HeldFromTank) Hint = over ? Loc.T("Let go to put it back in the tank", "松手，把它放回鱼缸")
+                                            : Loc.T("Lift it back into the tank from below, or let go here to release it", "从下方把它送回鱼缸，或者在这里松手放生");
+            else Hint = over ? Loc.T("Let go to drop it in the tank!", "松手，把它放进鱼缸！")
+                             : Loc.T("Lift it into the tank from below to keep it, or let go anywhere to release it", "从下方把它送进鱼缸收藏，或者在任意位置松手放生");
 
             if (grip) return;
             // let go
@@ -219,14 +221,14 @@ namespace UpsideDownFishing
             {
                 aquarium.AddFish(f);
                 sfx?.Play(SfxBank.Splash, f.transform.position, 0.7f);
-                XRInput.Haptic(hand, 0.6f, 0.15f);
+                Haptics.Play(hand, Hx.TankDrop);
                 if (fresh)
                 {
                     sfx?.Play(SfxBank.Catch, f.transform.position);
                     collection?.RegisterCatch(f.Species, f.Species.length * Random.Range(0.85f, 1.25f));
                     Stored?.Invoke(f);
                 }
-                else Message?.Invoke($"{f.Species.displayName} is back in the tank");
+                else Message?.Invoke(Loc.T($"{f.Species.displayName} is back in the tank", $"{f.Species.displayName}回到鱼缸里了"));
             }
             else
             {
@@ -234,7 +236,7 @@ namespace UpsideDownFishing
                 Vector3 toss = Vector3.ClampMagnitude(m_HandVel, 2.5f) * 0.7f + Vector3.up * 0.8f;
                 f.ReturnedToSea = a => { school?.Adopt(a); sfx?.Play(SfxBank.Splash, a.transform.position, 0.6f); };
                 f.Release(toss);
-                XRInput.Haptic(hand, 0.4f, 0.1f);
+                Haptics.Play(hand, Hx.Release);
                 sfx?.Play(SfxBank.Unlock, f.transform.position, 0.5f);
                 if (fresh) collection?.RegisterCatch(f.Species, f.Species.length * Random.Range(0.85f, 1.25f));
                 Released?.Invoke(f, fresh);

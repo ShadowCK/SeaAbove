@@ -19,6 +19,8 @@ namespace UpsideDownFishing
         public bool debugShowFurniture;
         [Tooltip("Wipe the collection save on start (testing).")]
         public bool resetSaveOnStart;
+        [Tooltip("Ask for the game language (English / 中文) when the game starts.")]
+        public bool showLanguageWindow = true;
 
         Camera m_Head;
         Transform m_TrackingSpace;
@@ -57,6 +59,7 @@ namespace UpsideDownFishing
             if (!UnityEngine.XR.XRSettings.isDeviceActive) m_Head.backgroundColor = new Color(0.78f, 0.74f, 0.7f, 1);
 #endif
 
+            Make<GazeProvider>("Gaze").head = m_Head;
             m_Collection = Make<CollectionManager>("Collection");
             if (resetSaveOnStart) m_Collection.ResetProgress();
             var sfx = Make<SfxBank>("Sfx");
@@ -83,9 +86,16 @@ namespace UpsideDownFishing
             var left = new GameObject("LeftHand");
             left.transform.SetParent(m_TrackingSpace, false);
             left.AddComponent<HandFollower>().hand = Hand.Left;
-            var mitt = new MeshKit();
-            mitt.Ellipsoid(Vector3.zero, new Vector3(0.035f, 0.025f, 0.05f), new Color(0.6f, 0.85f, 1f), new Color(0.35f, 0.55f, 0.95f), 6, 10);
-            var mittGo = MeshKit.Spawn("LeftMitt", mitt.Build("Mitt"), UDFAssets.Toon_(Color.white), left.transform);
+            // the free hand: a navy + gold fishing glove (open / fist), or a simple mitt if the models are missing
+            var glove = GloveVisual.Create(left.transform);
+            GameObject mittGo;
+            if (glove != null) mittGo = glove.gameObject;
+            else
+            {
+                var mitt = new MeshKit();
+                mitt.Ellipsoid(Vector3.zero, new Vector3(0.035f, 0.025f, 0.05f), new Color(0.6f, 0.85f, 1f), new Color(0.35f, 0.55f, 0.95f), 6, 10);
+                mittGo = MeshKit.Spawn("LeftMitt", mitt.Build("Mitt"), UDFAssets.Toon_(Color.white), left.transform);
+            }
 
             var rodGo = new GameObject("FishingRod");
             rodGo.transform.SetParent(right.transform, false);
@@ -97,6 +107,7 @@ namespace UpsideDownFishing
             // aquarium + the free hand that carries landed fish into it
             m_Aquarium = Make<Aquarium>("Aquarium");
             var carrier = left.AddComponent<FishCarrier>();
+            if (glove != null) glove.carrier = carrier;
             carrier.hand = Hand.Left;
             carrier.handTransform = left.transform;
             carrier.aquarium = m_Aquarium;
@@ -108,11 +119,30 @@ namespace UpsideDownFishing
             rodGo.SetActive(true);
             carrier.rod = rod;
 
-            var hudGo = new GameObject("HUD");
-            hudGo.SetActive(false);
-            var hud = hudGo.AddComponent<GameHUD>();
-            hud.head = m_Head; hud.rod = rod; hud.collection = m_Collection; hud.room = m_Room; hud.leftHand = left.transform; hud.sfx = sfx; hud.carrier = carrier;
-            hudGo.SetActive(true);
+            // HUD: built once the language is chosen (its texts and font depend on it). The language can be
+            // changed again from the fish log (right A): the HUD is dropped, the window asks, the HUD is rebuilt.
+            GameHUD hud = null;
+            void BuildHud()
+            {
+                var hudGo = new GameObject("HUD");
+                hudGo.SetActive(false);
+                hud = hudGo.AddComponent<GameHUD>();
+                hud.head = m_Head; hud.rod = rod; hud.collection = m_Collection; hud.room = m_Room; hud.leftHand = left.transform; hud.sfx = sfx; hud.carrier = carrier; hud.aquarium = m_Aquarium;
+                hud.LanguageRequested += AskLanguage;
+                hudGo.SetActive(true);
+                rod.inputLocked = false;
+            }
+            void AskLanguage()
+            {
+                if (hud != null) { Destroy(hud.gameObject); hud = null; }
+                rod.inputLocked = true;   // no casting while the window is up
+                var win = Make<LanguageWindow>("LanguageWindow");
+                win.head = m_Head;
+                win.sfx = sfx;
+                win.Done += BuildHud;
+            }
+            if (showLanguageWindow) AskLanguage();
+            else BuildHud();
 
 #if UNITY_EDITOR
             var sim = gameObject.AddComponent<EditorSimulator>();

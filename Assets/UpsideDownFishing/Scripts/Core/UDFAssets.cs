@@ -11,14 +11,14 @@ namespace UpsideDownFishing
     {
         public const string Toon = "Toon", CeilingWater = "CeilingWater", WaterVolume = "WaterVolume", Glow = "Glow", Underwater = "Underwater",
             WallCaustics = "WallCaustics", Bubble = "Bubble",
-            TankWater = "TankWater", Glass = "Glass", Icon = "Icon";
+            TankWater = "TankWater", Glass = "Glass", Icon = "Icon", WaterRibbon = "WaterRibbon", LensDrop = "LensDrop";
         static readonly Dictionary<string, Material> s_Base = new Dictionary<string, Material>();
 
         static readonly Dictionary<string, string> s_Shaders = new Dictionary<string, string>
         {
             { Toon, "UDF/Toon" }, { CeilingWater, "UDF/CeilingWater" }, { WaterVolume, "UDF/WaterVolume" }, { Glow, "UDF/Glow" },
             { Underwater, "UDF/Underwater" }, { WallCaustics, "UDF/WallCaustics" }, { Bubble, "UDF/Bubble" },
-            { TankWater, "UDF/TankWater" }, { Glass, "UDF/Glass" }, { Icon, "UDF/Icon" },
+            { TankWater, "UDF/TankWater" }, { Glass, "UDF/Glass" }, { Icon, "UDF/Icon" }, { WaterRibbon, "UDF/WaterRibbon" }, { LensDrop, "UDF/LensDrop" },
         };
 
         public static Material Base(string name)

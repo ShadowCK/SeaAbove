@@ -6,6 +6,7 @@ Shader "UDF/Glow"
     {
         _BaseColor ("Tint", Color) = (1,1,1,1)
         _Soft ("Round Soft Particle", Range(0,1)) = 0
+        _Star ("Star Glint Particle", Range(0,1)) = 0
         [Enum(UnityEngine.Rendering.CompareFunction)] _ZTest ("ZTest (8 = Always, for HUD)", Float) = 4
     }
     SubShader
@@ -26,7 +27,7 @@ Shader "UDF/Glow"
 
             CBUFFER_START(UnityPerMaterial)
                 half4 _BaseColor;
-                half _Soft;
+                half _Soft, _Star;
             CBUFFER_END
 
             struct Attributes { float4 positionOS : POSITION; float2 uv : TEXCOORD0; half4 color : COLOR; UNITY_VERTEX_INPUT_INSTANCE_ID };
@@ -52,6 +53,15 @@ Shader "UDF/Glow"
                     // bubble: bright rim + soft centre
                     half a = smoothstep(1.0, 0.8, d) * (0.35 + 0.65 * smoothstep(0.5, 0.95, d));
                     c.a *= lerp(1, a, _Soft);
+                }
+                if (_Star > 0)
+                {
+                    // four-point glint: bright core + thin cross rays (sparkling droplets)
+                    float2 p = (i.uv - 0.5) * 2.0;
+                    half core = smoothstep(0.32, 0.0, length(p));
+                    half rays = smoothstep(0.08, 0.0, abs(p.x)) * smoothstep(1.0, 0.0, abs(p.y))
+                              + smoothstep(0.08, 0.0, abs(p.y)) * smoothstep(1.0, 0.0, abs(p.x));
+                    c.a *= lerp(1, saturate(core + rays * 0.85), _Star);
                 }
                 return c;
             }

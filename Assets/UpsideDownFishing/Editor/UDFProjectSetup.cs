@@ -29,6 +29,7 @@ namespace UpsideDownFishing.EditorTools
             ("Glow", "UDF/Glow"), ("DepthOccluder", "UDF/DepthOccluder"), ("Underwater", "UDF/Underwater"),
             ("WallCaustics", "UDF/WallCaustics"), ("Bubble", "UDF/Bubble"),
             ("TankWater", "UDF/TankWater"), ("Glass", "UDF/Glass"), ("Icon", "UDF/Icon"),
+            ("WaterRibbon", "UDF/WaterRibbon"), ("LensDrop", "UDF/LensDrop"),
         };
 
         [MenuItem("UpsideDownFishing/Setup Project (materials + Main scene)", priority = 0)]
@@ -44,13 +45,19 @@ namespace UpsideDownFishing.EditorTools
             EditorApplication.Exit(0);
         }
 
-        public static string Setup()
+        /// <summary>-batchmode entry: only (re)create the shader materials, leave the scene alone.</summary>
+        public static void MaterialsBatch()
         {
             var log = new StringBuilder();
-            Directory.CreateDirectory(MatDir);
-            Directory.CreateDirectory(Root + "/Scenes");
-            AssetDatabase.Refresh();
+            CreateMaterials(log);
+            Debug.Log(log.ToString());
+            EditorApplication.Exit(log.ToString().Contains("ERROR") ? 1 : 0);
+        }
 
+        static void CreateMaterials(StringBuilder log)
+        {
+            Directory.CreateDirectory(MatDir);
+            AssetDatabase.Refresh();
             foreach (var (name, shaderName) in Materials)
             {
                 var shader = Shader.Find(shaderName);
@@ -62,6 +69,13 @@ namespace UpsideDownFishing.EditorTools
                 mat.enableInstancing = true;
             }
             AssetDatabase.SaveAssets();
+        }
+
+        public static string Setup()
+        {
+            var log = new StringBuilder();
+            Directory.CreateDirectory(Root + "/Scenes");
+            CreateMaterials(log);
 
             // Main scene = template scene (XR Origin + PICO setup) + our bootstrap.
             if (!File.Exists(MainScene))
@@ -103,9 +117,10 @@ namespace UpsideDownFishing.EditorTools
             var cfg = PXR_ProjectSetting.GetProjectConfig();
             cfg.videoSeeThrough = true;
             cfg.sceneCapture = true;
+            cfg.eyeTracking = true;   // gaze features (fall back to head gaze on headsets without eye tracking)
             EditorUtility.SetDirty(cfg);
             PXR_ProjectSetting.SaveAssets();
-            log.AppendLine($"PICO features: videoSeeThrough={cfg.videoSeeThrough} sceneCapture={cfg.sceneCapture}");
+            log.AppendLine($"PICO features: videoSeeThrough={cfg.videoSeeThrough} sceneCapture={cfg.sceneCapture} eyeTracking={cfg.eyeTracking}");
 #endif
             var general = XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Android);
             if (general != null && general.Manager != null)

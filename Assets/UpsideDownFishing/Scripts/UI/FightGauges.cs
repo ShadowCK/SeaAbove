@@ -12,6 +12,12 @@ namespace UpsideDownFishing
     ///    notch marks where the drag starts giving line. "Drag n%" shows briefly when the drag changes.
     /// Content is laid out in "metres at 1 m" and scaled by distance, so both keep the same apparent
     /// size wherever the fish / rod are; they draw on top of the room (ZTest Always).
+    ///
+    /// Gaze (eye tracking only): each capsule rests semi-transparent and turns fully opaque while the
+    /// player looks at it, so it stays out of the way of the fish. A capsule is always fully shown
+    /// for its first seconds and whenever it carries a warning (line about to snap or slack, hook
+    /// working loose, line going out, fish nearly done). Move / drag labels never fade. With head
+    /// gaze only (no eye tracker) nothing fades.
     /// </summary>
     public class FightGauges : MonoBehaviour
     {
@@ -36,6 +42,13 @@ namespace UpsideDownFishing
         TextMesh m_MoveText, m_DragText;
         float m_ShownTension, m_ShownStamina, m_LastDrag, m_DragTextTimer, m_Appear;
         bool m_Was;
+
+        // ---- gaze fade
+        const float RestAlpha = 0.3f, IntroSeconds = 2.5f;
+        readonly List<Material> m_FishMats = new List<Material>(), m_LineMats = new List<Material>();
+        readonly Dictionary<Material, Color> m_Tint = new Dictionary<Material, Color>();
+        readonly GazeDwell m_FishDwell = new GazeDwell(), m_LineDwell = new GazeDwell();
+        float m_FishAlpha = 1f, m_LineAlpha = 1f, m_FightTime;
 
         public void Init(Camera head, FishingRod rod, Font font)
         {
@@ -71,8 +84,49 @@ namespace UpsideDownFishing
             m_DragTick = Spawn("DragTick", tick.Build("DragTick"), HudMat(new Color(1f, 1f, 1f, 0.95f)), m_LineRoot, 3).transform;
             m_DragText = Text("Drag", font, m_LineRoot, new Vector3(0, -0.148f, 0), 0.0024f);
 
+            CollectMats(m_FishRoot, m_FishMats);
+            CollectMats(m_LineRoot, m_LineMats);
             m_FishRoot.gameObject.SetActive(false);
             m_LineRoot.gameObject.SetActive(false);
+        }
+
+        void CollectMats(Transform root, List<Material> list)
+        {
+            foreach (var mr in root.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                if (mr.GetComponent<TextMesh>() != null) continue;   // labels keep full opacity
+                var m = mr.sharedMaterial;
+                if (m == null || !m.HasProperty("_BaseColor") || m_Tint.ContainsKey(m)) continue;
+                m_Tint[m] = m.GetColor("_BaseColor");
+                list.Add(m);
+            }
+        }
+
+        /// <summary>Sets a material's tint; the gaze fade is applied on top of it.</summary>
+        void SetTint(Material m, Color c) => m_Tint[m] = c;
+
+        void ApplyAlpha(List<Material> mats, float alpha)
+        {
+            foreach (var m in mats)
+            {
+                var c = m_Tint[m];
+                c.a *= alpha;
+                m.SetColor("_BaseColor", c);
+            }
+        }
+
+        /// <summary>Fade a capsule toward opaque when looked at (or flagged important), translucent otherwise.</summary>
+        float GazeFade(float current, GazeDwell dwell, Transform root, float radiusAt1m, bool important, float dt)
+        {
+            float target = 1f;
+            if (GazeProvider.IsEyeTracked && m_FightTime > IntroSeconds && !important)
+            {
+                float radius = radiusAt1m * root.localScale.x;   // root scale = distance * pop
+                bool looking = GazeProvider.IsLookingAt(root.position, radius, 4f);
+                target = dwell.Update(looking, dt, 0.08f, 0.7f) ? 1f : RestAlpha;
+            }
+            else dwell.Reset();
+            return Mathf.MoveTowards(current, target, dt * (target > current ? 8f : 2.5f));
         }
 
         // ------------------------------------------------------------------ building
@@ -237,14 +291,14 @@ namespace UpsideDownFishing
 
         static string MoveLabel(FishFight f)
         {
-            if (f.Phase == FightPhase.Tired) return "<color=#8CFF9A>TIRED</color>";
+            if (f.Phase == FightPhase.Tired) return Loc.T("<color=#8CFF9A>TIRED</color>", "<color=#8CFF9A>没力气了</color>");
             switch (f.Move)
             {
-                case FishMove.Rush: return "<color=#FF8A65>RUN!</color>";
-                case FishMove.Rest: return "<color=#8CFF9A>RESTING</color>";
-                case FishMove.SideRun: return "<color=#FFD54A>SIDE RUN!</color>";
-                case FishMove.HeadShake: return "<color=#FFD54A>HEAD SHAKE!</color>";
-                case FishMove.Jump: return "<color=#FF5252>JUMP!</color>";
+                case FishMove.Rush: return Loc.T("<color=#FF8A65>RUN!</color>", "<color=#FF8A65>冲刺！</color>");
+                case FishMove.Rest: return Loc.T("<color=#8CFF9A>RESTING</color>", "<color=#8CFF9A>休息中</color>");
+                case FishMove.SideRun: return Loc.T("<color=#FFD54A>SIDE RUN!</color>", "<color=#FFD54A>侧冲！</color>");
+                case FishMove.HeadShake: return Loc.T("<color=#FFD54A>HEAD SHAKE!</color>", "<color=#FFD54A>甩头！</color>");
+                case FishMove.Jump: return Loc.T("<color=#FF5252>JUMP!</color>", "<color=#FF5252>跳跃！</color>");
                 default: return "";
             }
         }
@@ -257,9 +311,10 @@ namespace UpsideDownFishing
             bool fighting = m_Rod.CurrentState == FishingRod.State.Fighting && m_Rod.HookedFish != null && m_Rod.HookedFish.Species != null;
             m_FishRoot.gameObject.SetActive(fighting);
             m_LineRoot.gameObject.SetActive(fighting);
-            if (!fighting) { m_Was = false; m_Appear = 0f; return; }
+            if (!fighting) { m_Was = false; m_Appear = 0f; m_FightTime = 0f; m_FishAlpha = m_LineAlpha = 1f; return; }
 
             float dt = Time.deltaTime;
+            m_FightTime += Time.unscaledDeltaTime;
             Transform h = m_Head.transform;
             Vector3 eye = h.position, right = h.right, up = h.up;
             var fish = m_Rod.HookedFish;
@@ -302,7 +357,7 @@ namespace UpsideDownFishing
             float t = m_ShownTension;
             Arc(m_TensionMesh, Mathf.Max(0.02f, t), TensionColor);
             float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 12f);
-            m_LineGlass.SetColor("_BaseColor",
+            SetTint(m_LineGlass,
                 t > ZoneDanger ? Color.Lerp(Color.white, new Color(1f, 0.45f, 0.42f), 0.5f + 0.5f * pulse)
                 : t < ZoneLoose ? Color.Lerp(Color.white, new Color(1f, 0.85f, 0.5f), 0.3f) : Color.white);
 
@@ -314,14 +369,22 @@ namespace UpsideDownFishing
 
             // hook icon: red and blinking while the hook is working loose
             float hold = fight != null ? Mathf.Clamp01(fight.HookHold) : 1f;
-            m_HookIcon.SetColor("_BaseColor", hold < 0.35f ? Color.Lerp(Color.white, Red, 0.4f + 0.6f * pulse) : Color.white);
+            SetTint(m_HookIcon, hold < 0.35f ? Color.Lerp(Color.white, Red, 0.4f + 0.6f * pulse) : Color.white);
 
             // drag readout: shown for a moment after the drag is changed, and while line is going out
             if (!Mathf.Approximately(m_Rod.Drag, m_LastDrag)) { m_DragTextTimer = 1.6f; m_LastDrag = m_Rod.Drag; }
             m_DragTextTimer -= dt;
             int pct = Mathf.RoundToInt(m_Rod.Drag * 100f);
-            m_DragText.text = m_Rod.DragSlipping ? $"<color=#FFB74A>Line out</color>  <color=#66F2FF>Drag {pct}%</color>"
-                            : m_DragTextTimer > 0f ? $"<color=#66F2FF>Drag {pct}%</color>" : "";
+            m_DragText.text = m_Rod.DragSlipping ? Loc.T($"<color=#FFB74A>Line out</color>  <color=#66F2FF>Drag {pct}%</color>", $"<color=#FFB74A>出线中</color>  <color=#66F2FF>卸力 {pct}%</color>")
+                            : m_DragTextTimer > 0f ? Loc.T($"<color=#66F2FF>Drag {pct}%</color>", $"<color=#66F2FF>卸力 {pct}%</color>") : "";
+
+            // gaze fade (warnings always show at full strength)
+            bool lineWarn = t > ZoneDanger || t < ZoneLoose || hold < 0.35f || m_Rod.DragSlipping || m_DragTextTimer > 0f;
+            bool fishWarn = stamina < 0.12f || (fight != null && fight.Move == FishMove.Jump);
+            m_FishAlpha = GazeFade(m_FishAlpha, m_FishDwell, m_FishRoot, FishW * 0.5f, fishWarn, Time.unscaledDeltaTime);
+            m_LineAlpha = GazeFade(m_LineAlpha, m_LineDwell, m_LineRoot, LineH * 0.5f, lineWarn, Time.unscaledDeltaTime);
+            ApplyAlpha(m_FishMats, m_FishAlpha);
+            ApplyAlpha(m_LineMats, m_LineAlpha);
         }
 
         void Place(Transform root, Vector3 target, Vector3 eye, Vector3 up, float pop, float dt, float follow)

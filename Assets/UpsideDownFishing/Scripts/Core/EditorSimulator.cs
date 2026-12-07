@@ -28,10 +28,12 @@ namespace UpsideDownFishing
                 if (b.GetType().Name == "TrackedPoseDriver") b.enabled = false;
             head.transform.localPosition = new Vector3(0, 1.6f, 0);
             XRInput.SimulatedSource = Sample;
+            // simulated eye gaze: the mouse cursor (so gaze features can be tried in Play mode)
+            GazeProvider.SimulatedSource = () => Mouse.current != null ? head.ScreenPointToRay(Mouse.current.position.ReadValue()) : (Ray?)null;
             Debug.Log("[UDF] Editor simulator active: RMB look, WASD move, LMB trigger, B rod, Y book, X rescan.");
         }
 
-        void OnDestroy() { if (m_Active) { XRInput.SimulatedSource = null; ReelCrank.SimulatedTurnsPerSecond = 0; } }
+        void OnDestroy() { if (m_Active) { XRInput.SimulatedSource = null; GazeProvider.SimulatedSource = null; ReelCrank.SimulatedTurnsPerSecond = 0; } }
 
         void Update()
         {

@@ -23,6 +23,8 @@ namespace UpsideDownFishing
         public float grabRadius = 0.15f;
         /// <summary>Set by the fish carrier while the hand is reaching for / holding a fish.</summary>
         [System.NonSerialized] public bool blockGrab;
+        /// <summary>Line tension (0..1+) set by the rod during a fight: ratchet clicks get heavier under load.</summary>
+        [System.NonSerialized] public float load;
 
         /// <summary>Editor simulator: >0 cranks automatically at this many turns/s.</summary>
         public static float SimulatedTurnsPerSecond;
@@ -106,7 +108,8 @@ namespace UpsideDownFishing
             m_Arm.localRotation = Quaternion.AngleAxis(m_Angle, Vector3.right);
             float turns = Mathf.Abs(deltaDeg) / 360f;
             PendingTurns += turns;
-            m_RawRate = turns / dt;
+            // the player's hand turns in real time (slow motion must not inflate the crank rate)
+            m_RawRate = turns / (SimulatedTurnsPerSecond > 0 ? dt : Mathf.Max(Time.unscaledDeltaTime, 1e-4f));
             TurnsPerSecond = Mathf.Lerp(TurnsPerSecond, Grabbed ? m_RawRate : 0f, 1f - Mathf.Exp(-dt * 8f));
 
             m_TickAccum += turns * 10f;
@@ -114,7 +117,7 @@ namespace UpsideDownFishing
             {
                 m_TickAccum -= 1f;
                 Tick?.Invoke();
-                XRInput.Haptic(hand, 0.12f, 0.01f);
+                Haptics.Play(hand, Hx.Ratchet, Mathf.Lerp(0.7f, 1.4f, Mathf.Clamp01(load)));
             }
 
             // hand visual rides on the knob
@@ -145,7 +148,7 @@ namespace UpsideDownFishing
             {
                 if (handTransform != null) m_PrevHandAngle = HandAngle(handTransform.position, out _);
                 if (handVisual != null) { m_VisualLocalPos = handVisual.localPosition; m_VisualLocalRot = handVisual.localRotation; }
-                XRInput.Haptic(hand, 0.35f, 0.04f);
+                Haptics.Play(hand, Hx.Grab, 0.8f);
             }
             else
             {

@@ -24,6 +24,23 @@ namespace UpsideDownFishing
         Vector3 m_Target, m_Vel, m_Heading;
         bool m_Entering = true, m_Splashed;
 
+        // ---- being watched (gaze): swim to the glass facing the viewer and look back at them
+        bool m_Watched;
+        Vector3 m_Viewer;
+        float m_WatchLinger;
+
+        /// <summary>
+        /// Called every frame by the HUD for the fish the player is looking at. The fish comes over
+        /// to the glass on the viewer's side, turns to face them and hovers there; a moment after
+        /// the player looks away it goes back to cruising.
+        /// </summary>
+        public void Watch(Vector3 viewerWorld)
+        {
+            m_Watched = true;
+            m_Viewer = viewerWorld;
+            m_WatchLinger = 1.2f;
+        }
+
         /// <summary>Upright swimming pose heading along dir.</summary>
         static Quaternion Swim(Vector3 dir) => Quaternion.LookRotation(dir, Vector3.up);
 
@@ -111,6 +128,13 @@ namespace UpsideDownFishing
                 return;
             }
 
+            if (m_Watched)
+            {
+                m_WatchLinger -= dt;
+                if (m_WatchLinger <= 0f) { m_Watched = false; PickTarget(); }
+                else { WatchedSwim(p, cx, cz); return; }
+            }
+
             m_Retarget -= dt;
             Vector3 to = m_Target - p;
             if (m_Retarget <= 0 || to.sqrMagnitude < 0.0025f) { PickTarget(); to = m_Target - p; }
@@ -119,6 +143,40 @@ namespace UpsideDownFishing
                 transform.localRotation = Quaternion.Slerp(transform.localRotation, Swim(to.normalized), dt * 1.6f);
             float bob = Mathf.Sin(m_Time * 1.7f + GetInstanceID()) * 0.004f;
             p += transform.localRotation * Vector3.forward * m_Speed * dt + Vector3.up * bob * dt;
+            p.x = Mathf.Clamp(p.x, -cx, cx);
+            p.z = Mathf.Clamp(p.z, -cz, cz);
+            p.y = Mathf.Clamp(p.y, MinY, MaxY);
+            transform.localPosition = p;
+        }
+
+        void WatchedSwim(Vector3 p, float cx, float cz)
+        {
+            float dt = Time.deltaTime;
+            Vector3 viewer = m_Tank.Tank.InverseTransformPoint(m_Viewer);
+            // a spot just inside the glass wall facing the viewer, as close to their line of sight as fits
+            float y = Mathf.Clamp(viewer.y - 0.05f, MinY, MaxY);
+            bool endWall = Mathf.Abs(viewer.x) - cx > Mathf.Abs(viewer.z) - cz;   // viewer stands off one of the short ends
+            Vector3 spot = endWall
+                ? new Vector3(Mathf.Sign(viewer.x) * Mathf.Max(0f, cx - m_Len * 0.35f), y, Mathf.Clamp(viewer.z, -cz * 0.6f, cz * 0.6f))
+                : new Vector3(Mathf.Clamp(viewer.x, -cx * 0.8f, cx * 0.8f), y, Mathf.Sign(viewer.z) * Mathf.Max(0f, cz - m_Len * 0.35f));
+            Vector3 to = spot - p;
+            Vector3 toViewer = viewer - p; toViewer.y = 0f;
+            if (toViewer.sqrMagnitude < 1e-4f) toViewer = Vector3.forward;
+            if (to.magnitude > 0.04f)
+            {
+                // swim over, a bit quicker than cruising
+                Vector3 dir = to; dir.y *= 0.6f;
+                transform.localRotation = Quaternion.Slerp(transform.localRotation, Swim(dir.normalized), dt * 3f);
+                p += transform.localRotation * Vector3.forward * Mathf.Min(m_Speed * 2f, to.magnitude * 3f) * dt;
+            }
+            else
+            {
+                // arrived: face the viewer, hover with a little curious wiggle
+                float wiggle = Mathf.Sin(m_Time * 3.1f) * 12f;
+                var face = Quaternion.LookRotation(toViewer.normalized, Vector3.up) * Quaternion.Euler(0, wiggle, 0);
+                transform.localRotation = Quaternion.Slerp(transform.localRotation, face, dt * 4f);
+                p = Vector3.Lerp(p, spot, dt * 2f) + Vector3.up * (Mathf.Sin(m_Time * 2.3f) * 0.01f * dt);
+            }
             p.x = Mathf.Clamp(p.x, -cx, cx);
             p.z = Mathf.Clamp(p.z, -cz, cz);
             p.y = Mathf.Clamp(p.y, MinY, MaxY);

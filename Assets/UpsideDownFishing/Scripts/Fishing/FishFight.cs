@@ -54,6 +54,8 @@ namespace UpsideDownFishing
         /// <summary>Below this tension the line counts as slack (the hook starts working loose).</summary>
         public const float SlackTension = 0.12f;
         public bool JumpTelegraph => Move == FishMove.Jump && MoveTime < JumpWindup;
+        /// <summary>The player has bowed during this jump's airtime.</summary>
+        public bool Bowed => m_Bowed;
         public float JumpAir => Move == FishMove.Jump && MoveTime >= JumpWindup ? Mathf.Clamp01((MoveTime - JumpWindup) / JumpAirTime) : -1f;
 
         /// <summary>Raised on start of a move / when a move ends (move, countered well).</summary>
@@ -65,9 +67,9 @@ namespace UpsideDownFishing
         readonly List<FishMove> m_Special = new List<FishMove>();
         FishMove m_LastMove = FishMove.Steady;
         float m_GoodTime, m_BadTime;
-        bool m_Bowed;
+        bool m_Bowed, m_HasJumped;
         /// <summary>Beginner fish: the hook barely works loose (multiplies hook-hold losses).</summary>
-        readonly float m_HookLoss = 1f;
+        readonly float m_HookLoss;
 
         static float TargetFor(Rarity r) => r switch
         {
@@ -80,15 +82,28 @@ namespace UpsideDownFishing
             _ => 85f,
         };
 
+        // ---- per-species difficulty (FishSpecies.difficulty 0..1); beginner fish keep their own rules.
+        // Everything the difficulty changes is here, so the curve is tuned in one place.
+        public static float DifficultyOf(FishSpecies sp) => sp.beginner ? 0f : Mathf.Clamp01(sp.difficulty);
+        /// <summary>Seconds to yank after the bite.</summary>
+        public static float BiteWindow(FishSpecies sp) => sp.beginner ? 2.2f : Mathf.Lerp(1.0f, 0.4f, DifficultyOf(sp));
+        /// <summary>Seconds over breaking strain before the line snaps.</summary>
+        public static float SnapGrace(FishSpecies sp) => sp.beginner ? 2f : Mathf.Lerp(0.6f, 0.2f, DifficultyOf(sp));
+        /// <summary>Move durations scale (shorter = less time to read and react).</summary>
+        public static float MoveTimeScale(FishSpecies sp) => Mathf.Lerp(1f, 0.55f, DifficultyOf(sp));
+        /// <summary>Harder fish give no coaching text: read the rod, the line and the haptics.</summary>
+        public static bool ShowsHints(FishSpecies sp) => DifficultyOf(sp) < 0.4f;
+
         public FishFight(FishSpecies sp)
         {
             Species = sp;
             TargetSeconds = (sp.beginner ? 4.5f : TargetFor(sp.rarity)) * Random.Range(0.9f, 1.1f);
-            if (sp.beginner) m_HookLoss = 0.2f;
+            m_HookLoss = sp.beginner ? 0.2f : Mathf.Lerp(1f, 1.5f, DifficultyOf(sp));
             switch (sp.rarity)
             {
-                case Rarity.Common: break;
-                case Rarity.Uncommon: m_Special.Add(FishMove.HeadShake); m_Special.Add(FishMove.SideRun); break;
+                // every fish can leap (the hero leap is the highlight of a fight)
+                case Rarity.Common: m_Special.Add(FishMove.Jump); break;
+                case Rarity.Uncommon: m_Special.Add(FishMove.Jump); m_Special.Add(FishMove.HeadShake); m_Special.Add(FishMove.SideRun); break;
                 case Rarity.Rare:
                     m_Special.Add(FishMove.Jump);
                     m_Special.Add(Random.value < 0.5f ? FishMove.HeadShake : FishMove.SideRun);
@@ -98,6 +113,20 @@ namespace UpsideDownFishing
             // opening dash: the longer the fight, the longer the first run
             Begin(FishMove.Rush, sp.beginner ? 0.9f : Mathf.Lerp(1.4f, 2.8f, Mathf.InverseLerp(9f, 85f, TargetSeconds)));
         }
+
+        public enum HookSet { Perfect, Good, Late }
+
+        /// <summary>Perfect: the fish starts with 10% less stamina. Late: the hook is barely set (hold 60%).</summary>
+        public void ApplyHookSet(HookSet q)
+        {
+            if (q == HookSet.Perfect) Stamina = 0.9f;
+            else if (q == HookSet.Late) HookHold = 0.6f;
+        }
+
+        /// <summary>Fraction of the bite window (from its start) that counts as a perfect hook set.</summary>
+        public static float PerfectFraction(FishSpecies sp) => Mathf.Lerp(0.4f, 0.3f, DifficultyOf(sp));
+        /// <summary>Fraction at the end of the window that only barely sets the hook.</summary>
+        public const float LateFraction = 0.3f;
 
         public bool Allows(FishMove m) => m == FishMove.Rush || m == FishMove.Rest || m == FishMove.Steady || m_Special.Contains(m);
 
@@ -207,6 +236,8 @@ namespace UpsideDownFishing
             // ---- phase transitions
             if (Phase == FightPhase.Run) Phase = FightPhase.Tug;
             if (Phase == FightPhase.Tug && Stamina <= 0.4f) Phase = FightPhase.Surface;
+            // a fish that tires fast (common fish) still gets its leap before the last stand
+            if (Phase == FightPhase.Surface && Stamina <= 0.1f && !m_HasJumped && Allows(FishMove.Jump)) { PickNext(); return; }
             if (Phase == FightPhase.Surface && Stamina <= 0.1f)
             {
                 Phase = FightPhase.LastStand;
@@ -243,6 +274,9 @@ namespace UpsideDownFishing
             for (int k = 0; k < w.Count; k++)
                 if (w[k].Item1 == m_LastMove && m_LastMove != FishMove.Steady) w[k] = (w[k].Item1, w[k].Item2 * 0.2f);
 
+            // every fight gets at least one leap: the first move near the surface is a jump
+            if (Phase == FightPhase.Surface && !m_HasJumped && Allows(FishMove.Jump)) w = new List<(FishMove, float)> { (FishMove.Jump, 1f) };
+
             float sum = 0; foreach (var e in w) sum += e.Item2;
             float r = Random.value * sum;
             var pick = FishMove.Steady;
@@ -257,6 +291,7 @@ namespace UpsideDownFishing
                 FishMove.Jump => JumpWindup + JumpAirTime,
                 _ => Random.Range(1.0f, 1.8f),
             };
+            if (pick != FishMove.Jump) dur *= MoveTimeScale(Species);   // the jump keeps its fixed wind-up + air time
             Begin(pick, dur);
         }
 
@@ -268,6 +303,7 @@ namespace UpsideDownFishing
             MoveDuration = duration;
             m_GoodTime = m_BadTime = 0;
             m_Bowed = false;
+            if (m == FishMove.Jump) m_HasJumped = true;
             CounterOk = true;
             if (m == FishMove.SideRun) SideDir = Random.value < 0.5f ? -1 : 1;
             MoveStarted?.Invoke(m);

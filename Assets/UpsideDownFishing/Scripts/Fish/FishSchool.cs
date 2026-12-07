@@ -21,7 +21,7 @@ namespace UpsideDownFishing
 
         /// <summary>Debug / testing: make this fish the one on the line.</summary>
         public void DebugEngage(FishAgent f) => m_Engaged = f;
-        public System.Action<FishAgent> FishNibbled, FishBit;
+        public System.Action<FishAgent> FishNibbled, FishBit, FishFakeBit;
 
         public void Init(CeilingWater water)
         {
@@ -42,6 +42,7 @@ namespace UpsideDownFishing
             agent.Init(sp, m_Water, head);
             agent.Bit = a => { if (a == m_Engaged) FishBit?.Invoke(a); };
             agent.Nibbled = a => { if (a == m_Engaged) FishNibbled?.Invoke(a); };
+            agent.FakeBit = a => { if (a == m_Engaged) FishFakeBit?.Invoke(a); };
             m_InWater.Add(agent);
         }
 
@@ -70,6 +71,15 @@ namespace UpsideDownFishing
             }
             if (best != null) { m_Engaged = best; best.AttractTo(lurePos); }
             else m_NextAttractTime = Time.time + 1f;
+        }
+
+        /// <summary>The player yanked too early: the engaged fish darts off and the others stay away a while.</summary>
+        public void Spook()
+        {
+            if (m_Engaged == null) return;
+            m_Engaged.Escape();
+            m_Engaged = null;
+            m_NextAttractTime = Time.time + Random.Range(4f, 6f);
         }
 
         public void ReleaseEngaged(bool escaped)

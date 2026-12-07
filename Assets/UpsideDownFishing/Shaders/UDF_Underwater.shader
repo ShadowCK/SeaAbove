@@ -22,6 +22,7 @@ Shader "UDF/Underwater"
         _SwimSpeed ("Swim Speed", Float) = 8
         _SwimPhase ("Swim Phase", Float) = 0
         _HeadZ ("Head Z (no wiggle in front)", Float) = 0.05
+        _Wet ("Wet / out of the water (leaping fish)", Range(0,1)) = 0
         _TankLit ("Aquarium Lighting (0 sea, 1 lamp above, 2 upside-down tank lit from below)", Range(0,2)) = 0
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 2
     }
@@ -49,7 +50,7 @@ Shader "UDF/Underwater"
                 half _BumpScale, _Smoothness, _Caustics, _UseVertexColor, _Translucency;
                 float _Sway, _SwayFreq, _Cull;
                 half4 _Emission;
-                half _RimLight, _TankLit;
+                half _RimLight, _TankLit, _Wet;
                 float _SwimAmp, _SwimFreq, _SwimSpeed, _SwimPhase, _HeadZ;
             CBUFFER_END
 
@@ -69,6 +70,7 @@ Shader "UDF/Underwater"
                 float3 positionWS : TEXCOORD1;
                 float3 normalWS : TEXCOORD2;
                 float4 tangentWS : TEXCOORD3;
+                float3 positionOS : TEXCOORD4;
                 half4 color : COLOR;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
@@ -101,7 +103,42 @@ Shader "UDF/Underwater"
                 o.normalWS = TransformObjectToWorldNormal(v.normalOS);
                 o.tangentWS = float4(TransformObjectToWorldDir(v.tangentOS.xyz), v.tangentOS.w * GetOddNegativeScale());
                 o.color = v.color;
+                o.positionOS = v.positionOS.xyz;
                 return o;
+            }
+
+            // A fish that has leapt out of the sea into the room: lit by the air (not the blue sea
+            // light), skin glistening wet. Reflects the glowing sea overhead (Fresnel), sharp
+            // highlights from the light coming through the water, a thin water film sliding over
+            // the body and beaded droplets that sparkle.
+            half3 WetSkin(half3 col, half3 albedo, float3 n, float3 V, float3 pOS)
+            {
+                float3 Lw = normalize(float3(0.25, 1.0, 0.15));          // light through the sea above
+                half3 airLit = albedo * (half3(0.5, 0.53, 0.56) + half3(1.0, 0.97, 0.92) * saturate(dot(n, Lw) * 0.6 + 0.4) * 0.8);
+                col = lerp(col, airLit, _Wet * 0.65);
+                half lum = dot(col, half3(0.299, 0.587, 0.114));
+                col = lerp(col, lerp(lum.xxx, col, 1.3) * 0.9, _Wet);    // wet = deeper, more saturated
+
+                float nv = saturate(dot(n, V));
+                float3 R = reflect(-V, n);
+                half3 seaSky = lerp(half3(0.5, 0.55, 0.6), half3(0.6, 0.95, 1.0) * 1.35, smoothstep(-0.15, 0.6, R.y));
+                float F = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+                col = lerp(col, seaSky, F * 0.7 * _Wet);
+
+                float nh = saturate(dot(n, normalize(Lw + V)));
+                col += half3(1.0, 0.98, 0.92) * (pow(nh, 220.0) * 2.2 + pow(nh, 36.0) * 0.22) * _Wet;
+
+                float t = _Time.y;
+                float film = sin(pOS.z * 55.0 + t * 7.0 + sin(pOS.x * 70.0 + pOS.y * 60.0) * 2.5);
+                col += smoothstep(0.93, 1.0, film) * (1.0 - nv * 0.6) * 0.35 * _Wet * half3(0.85, 0.95, 1.0);
+
+                float3 g = pOS * 140.0;
+                float3 cell = floor(g);
+                float2 h = udf_hash22(cell.xy + cell.z * 7.13);
+                float3 f = frac(g) - 0.5 - float3(h - 0.5, h.x - h.y) * 0.4;
+                float drop = smoothstep(0.3, 0.05, length(f)) * step(0.8, h.x);
+                col += drop * (0.55 + 0.45 * sin(t * 9.0 + h.y * 40.0)) * (0.3 + pow(nh, 4.0) * 1.6) * _Wet;
+                return col;
             }
 
             half4 frag (Varyings i, bool front : SV_IsFrontFace) : SV_Target
@@ -129,6 +166,7 @@ Shader "UDF/Underwater"
                 col += albedo * _UDF_SeaLightColor.rgb * _Translucency * saturate(-dot(n, L) + 0.2) * 0.6;
                 float3 V = normalize(GetCameraPositionWS() - i.positionWS);
                 col += _RimLight * pow(1.0 - saturate(dot(n, V)), 3.0) * half3(0.8, 0.95, 1.0);
+                if (_Wet > 0.001) col = WetSkin(col, albedo, n, V, i.positionOS);
                 col += _Emission.rgb;
                 col = UDF_ApplyWaterFog(col, i.positionWS);
                 return half4(col, 1);

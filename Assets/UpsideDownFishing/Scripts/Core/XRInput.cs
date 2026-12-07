@@ -53,13 +53,9 @@ namespace UpsideDownFishing
                                      : s_Right.secondaryButton && !s_PrevRight.secondaryButton;
         }
 
-        public static void Haptic(Hand hand, float amplitude, float seconds)
-        {
-            if (SimulatedSource != null) return;
-            var device = InputDevices.GetDeviceAtXRNode(hand == Hand.Left ? XRNode.LeftHand : XRNode.RightHand);
-            if (device.isValid && device.TryGetHapticCapabilities(out var caps) && caps.supportsImpulse)
-                device.SendHapticImpulse(0, Mathf.Clamp01(amplitude), seconds);
-        }
+        /// <summary>Legacy constant pulse; routed through <see cref="Haptics"/> so it mixes with everything else.</summary>
+        public static void Haptic(Hand hand, float amplitude, float seconds, float hz = 150f)
+            => Haptics.Pulse(hand, amplitude, seconds, hz);
 
         static void Refresh()
         {

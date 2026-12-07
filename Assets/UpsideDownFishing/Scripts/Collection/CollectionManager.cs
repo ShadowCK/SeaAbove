@@ -6,7 +6,8 @@ namespace UpsideDownFishing
 {
     public class RodDef
     {
-        public string id, displayName;
+        public string id, nameEn, nameZh;
+        public string displayName => Loc.T(nameEn, nameZh);
         public int unlockCatches;
         public float lineStrength;   // tension budget multiplier
         public float reelSpeed;      // m/s at full trigger
@@ -16,7 +17,9 @@ namespace UpsideDownFishing
 
     public class DecorDef
     {
-        public string id, displayName, requirement;
+        public string id, nameEn, nameZh, requirementEn, requirementZh;
+        public string displayName => Loc.T(nameEn, nameZh);
+        public string requirement => Loc.T(requirementEn, requirementZh);
         public Func<CollectionManager.SaveData, bool> isUnlocked;
     }
 
@@ -41,17 +44,17 @@ namespace UpsideDownFishing
 
         public static readonly List<RodDef> Rods = new List<RodDef>
         {
-            new RodDef { id = "bamboo", displayName = "Bamboo Rod", unlockCatches = 0, lineStrength = 1.0f, reelSpeed = 0.35f, luck = 1.0f, color = new Color(0.85f, 0.7f, 0.4f), accent = new Color(0.4f, 0.75f, 0.35f) },
-            new RodDef { id = "coral", displayName = "Coral Rod", unlockCatches = 6, lineStrength = 1.3f, reelSpeed = 0.45f, luck = 1.6f, color = new Color(1f, 0.55f, 0.6f), accent = new Color(1f, 0.85f, 0.5f) },
-            new RodDef { id = "starlight", displayName = "Starlight Rod", unlockCatches = 15, lineStrength = 1.7f, reelSpeed = 0.55f, luck = 2.5f, color = new Color(0.35f, 0.4f, 0.9f), accent = new Color(1f, 0.95f, 0.5f) },
+            new RodDef { id = "bamboo", nameEn = "Bamboo Rod", nameZh = "竹制鱼竿", unlockCatches = 0, lineStrength = 1.0f, reelSpeed = 0.35f, luck = 1.0f, color = new Color(0.85f, 0.7f, 0.4f), accent = new Color(0.4f, 0.75f, 0.35f) },
+            new RodDef { id = "coral", nameEn = "Coral Rod", nameZh = "珊瑚鱼竿", unlockCatches = 6, lineStrength = 1.3f, reelSpeed = 0.45f, luck = 1.6f, color = new Color(1f, 0.55f, 0.6f), accent = new Color(1f, 0.85f, 0.5f) },
+            new RodDef { id = "starlight", nameEn = "Starlight Rod", nameZh = "星光鱼竿", unlockCatches = 15, lineStrength = 1.7f, reelSpeed = 0.55f, luck = 2.5f, color = new Color(0.35f, 0.4f, 0.9f), accent = new Color(1f, 0.95f, 0.5f) },
         };
 
         public static readonly List<DecorDef> Decor = new List<DecorDef>
         {
-            new DecorDef { id = "jelly_lantern", displayName = "Jelly Lantern", requirement = "Catch 3 fish", isUnlocked = d => d.totalCatches >= 3 },
-            new DecorDef { id = "bubble_ring", displayName = "Bubble Ring", requirement = "Catch a Lantern Puff", isUnlocked = d => d.Count("lantern_puff") > 0 },
-            new DecorDef { id = "coral_chime", displayName = "Coral Chime", requirement = "Catch any Rare fish", isUnlocked = d => d.HasRarity(Rarity.Rare) },
-            new DecorDef { id = "star_mobile", displayName = "Star Mobile", requirement = $"Collect all {FishSpecies.All.Count} species", isUnlocked = d => d.caught.Count >= FishSpecies.All.Count },
+            new DecorDef { id = "jelly_lantern", nameEn = "Jelly Lantern", nameZh = "水母灯笼", requirementEn = "Catch 3 fish", requirementZh = "钓到 3 条鱼", isUnlocked = d => d.totalCatches >= 3 },
+            new DecorDef { id = "bubble_ring", nameEn = "Bubble Ring", nameZh = "泡泡环", requirementEn = "Catch a Lantern Puff", requirementZh = "钓到一条灯笼河豚", isUnlocked = d => d.Count("lantern_puff") > 0 },
+            new DecorDef { id = "coral_chime", nameEn = "Coral Chime", nameZh = "珊瑚风铃", requirementEn = "Catch any Rare fish", requirementZh = "钓到任意一条稀有鱼", isUnlocked = d => d.HasRarity(Rarity.Rare) },
+            new DecorDef { id = "star_mobile", nameEn = "Star Mobile", nameZh = "星星吊饰", requirementEn = $"Collect all {FishSpecies.All.Count} species", requirementZh = $"集齐全部 {FishSpecies.All.Count} 种鱼", isUnlocked = d => d.caught.Count >= FishSpecies.All.Count },
         };
 
         const string Key = "UDF_Save_v1";
@@ -97,18 +100,18 @@ namespace UpsideDownFishing
                 if (!Data.unlockedRods.Contains(rod.id) && Data.totalCatches >= rod.unlockCatches)
                 {
                     Data.unlockedRods.Add(rod.id);
-                    Unlocked?.Invoke($"New rod unlocked: {rod.displayName}! (Press B to switch)");
+                    Unlocked?.Invoke(Loc.T($"New rod unlocked: {rod.displayName}! (Press B to switch)", $"解锁新鱼竿：{rod.displayName}！（按 B 键切换）"));
                 }
             foreach (var d in Decor)
                 if (!Data.unlockedDecor.Contains(d.id) && d.isUnlocked(Data))
                 {
                     Data.unlockedDecor.Add(d.id);
-                    Unlocked?.Invoke($"New decoration unlocked: {d.displayName}!");
+                    Unlocked?.Invoke(Loc.T($"New decoration unlocked: {d.displayName}!", $"解锁新装饰：{d.displayName}！"));
                     DecorUnlocked?.Invoke(d);
                 }
             foreach (var s in FishSpecies.All)
                 if (s.unlockAfterCatches == Data.totalCatches && s.unlockAfterCatches > 0 && Data.rodTier >= s.minRodTier)
-                    Unlocked?.Invoke("New shadows are swimming in the sea above...");
+                    Unlocked?.Invoke(Loc.T("New shadows are swimming in the sea above...", "头顶的海里，游来了新的影子……"));
             Save();
         }
 

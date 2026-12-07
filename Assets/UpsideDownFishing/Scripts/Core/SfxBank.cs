@@ -9,11 +9,16 @@ namespace UpsideDownFishing
     /// </summary>
     public class SfxBank : MonoBehaviour
     {
+        /// <summary>Slow-motion swell (deep whoosh), bow impact, and a glassy shimmer for hanging droplets.</summary>
+        public const string SlowIn = "slowin", BowHit = "bowhit", Shimmer = "shimmer";
         public const string Cast = "cast", Splash = "splash", Nibble = "nibble", Bite = "bite", Reel = "reel", Snap = "snap", Catch = "catch", Unlock = "unlock";
         const int Rate = 44100;
 
         readonly Dictionary<string, AudioClip> m_Clips = new Dictionary<string, AudioClip>();
         readonly List<AudioSource> m_Pool = new List<AudioSource>();
+        readonly List<AudioLowPassFilter> m_LowPass = new List<AudioLowPassFilter>();
+        readonly List<float> m_BasePitch = new List<float>();
+        readonly List<bool> m_IgnoreSlow = new List<bool>();
         int m_Next;
 
         void Awake()
@@ -25,6 +30,14 @@ namespace UpsideDownFishing
             m_Clips[Reel] = Make(Reel, 0.03f, (t, d) => Noise() * Mathf.Exp(-t * 200f) * 0.5f);
             m_Clips[Snap] = Make(Snap, 0.25f, (t, d) => Noise() * Mathf.Exp(-t * 25f) * 0.8f);
             m_Clips[Catch] = Make(Catch, 0.9f, (t, d) => Arp(t, new[] { 523.25f, 659.25f, 783.99f, 1046.5f }, 0.12f));
+            // deep swell: a falling sub tone under breathy noise, slow attack
+            m_Clips[SlowIn] = Make(SlowIn, 1.1f, (t, d) => (Mathf.Sin(2 * Mathf.PI * Mathf.Lerp(150f, 55f, t / d) * t) * 0.55f + Noise() * 0.18f * Mathf.Exp(-t * 3f))
+                                                            * Mathf.Clamp01(t / 0.12f) * Mathf.Exp(-t * 2.2f));
+            // bow: a crisp slap + bright splash
+            m_Clips[BowHit] = Make(BowHit, 0.5f, (t, d) => Noise() * Mathf.Exp(-t * 14f) * 0.6f + Mathf.Sin(2 * Mathf.PI * 180f * t) * Mathf.Exp(-t * 18f) * 0.6f
+                                                          + Mathf.Sin(2 * Mathf.PI * 1760f * t) * Mathf.Exp(-t * 9f) * 0.12f);
+            // shimmer: soft high glassy notes
+            m_Clips[Shimmer] = Make(Shimmer, 1.2f, (t, d) => Arp(t, new[] { 2093f, 2637f, 3136f, 2349f, 2794f }, 0.07f) * 0.6f);
             m_Clips[Unlock] = Make(Unlock, 1.0f, (t, d) => Arp(t, new[] { 783.99f, 987.77f, 1174.66f, 1567.98f, 1975.53f }, 0.09f));
             for (int i = 0; i < 8; i++)
             {
@@ -36,17 +49,40 @@ namespace UpsideDownFishing
                 src.minDistance = 0.5f;
                 src.maxDistance = 8f;
                 m_Pool.Add(src);
+                var lp = go.AddComponent<AudioLowPassFilter>();
+                lp.cutoffFrequency = 22000f;
+                m_LowPass.Add(lp);
+                m_BasePitch.Add(1f);
+                m_IgnoreSlow.Add(false);
             }
         }
 
-        public void Play(string key, Vector3 pos, float volume = 1f)
+        /// <param name="ignoreSlow">Play at normal pitch / unmuffled during slow motion (the slow-motion sounds themselves).</param>
+        public void Play(string key, Vector3 pos, float volume = 1f, bool ignoreSlow = false)
         {
             if (!m_Clips.TryGetValue(key, out var clip)) return;
-            var src = m_Pool[m_Next];
+            int i = m_Next;
+            var src = m_Pool[i];
             m_Next = (m_Next + 1) % m_Pool.Count;
             src.transform.position = pos;
-            src.pitch = Random.Range(0.94f, 1.06f);
+            m_BasePitch[i] = Random.Range(0.94f, 1.06f);
+            m_IgnoreSlow[i] = ignoreSlow;
+            ApplySlow(i, SlowMo.Amount);
             src.PlayOneShot(clip, volume);
+        }
+
+        // slow motion: everything sounds lower and muffled, as if heard from under water
+        void Update()
+        {
+            float k = SlowMo.Amount;
+            for (int i = 0; i < m_Pool.Count; i++) ApplySlow(i, k);
+        }
+
+        void ApplySlow(int i, float k)
+        {
+            if (m_IgnoreSlow[i]) k = 0f;
+            m_Pool[i].pitch = m_BasePitch[i] * Mathf.Lerp(1f, 0.6f, k);
+            m_LowPass[i].cutoffFrequency = Mathf.Lerp(22000f, 1100f, k);
         }
 
         static float Noise() => Random.value * 2f - 1f;

@@ -27,7 +27,9 @@ namespace UpsideDownFishing
         public Status CurrentStatus { get; private set; }
         public RoomModel Room { get; private set; }
         public event Action<RoomModel> RoomReady;
-        public string StatusMessage { get; private set; } = "";
+        /// <summary>Status line for the HUD, in the current language (the language can be picked after it was set).</summary>
+        public string StatusMessage => Loc.T(m_StatusEn, m_StatusZh);
+        string m_StatusEn = "", m_StatusZh;
 
         bool m_RoomScanRequested;
 
@@ -65,7 +67,7 @@ namespace UpsideDownFishing
             Geometry.MakeCCW(room.ceilingPolygon);
             Room = room;
             CurrentStatus = Status.Ready;
-            StatusMessage = msg;
+            m_StatusEn = msg; m_StatusZh = null;
             Debug.Log($"[UDF] Room ready: {msg}, ceiling={room.ceilingY:F2} floor={room.floorY:F2} area={room.Area:F1}m², obstacles={room.obstacles.Count}");
             RoomReady?.Invoke(room);
         }
@@ -82,7 +84,7 @@ namespace UpsideDownFishing
         async void StartSceneCapture()
         {
             CurrentStatus = Status.Querying;
-            StatusMessage = "Reading your room...";
+            m_StatusEn = "Reading your room..."; m_StatusZh = "正在读取你的房间……";
             var r = await PXR_MixedReality.StartSenseDataProvider(PxrSenseDataProviderType.SceneCapture);
             if (r != PxrResult.SUCCESS)
             {
@@ -109,7 +111,7 @@ namespace UpsideDownFishing
                 // No room has been scanned yet: launch the system room-capture flow.
                 m_RoomScanRequested = true;
                 CurrentStatus = Status.WaitingForRoomScan;
-                StatusMessage = "Please scan your room first";
+                m_StatusEn = "Please scan your room first"; m_StatusZh = "请先扫描你的房间";
                 var scan = await PXR_MixedReality.StartSceneCaptureAsync();
                 if (this == null) return;
                 if (scan == PxrResult.SUCCESS) LoadSceneData();

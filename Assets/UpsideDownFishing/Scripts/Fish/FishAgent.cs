@@ -34,11 +34,14 @@ namespace UpsideDownFishing
         Vector3 m_LurePos;
         int m_Nibbles;
         float m_EscapeUntil;
+        float m_PeckClock, m_PeckInterval;
+        bool m_Faked;
 
         public const int RoomLayer = 30;
 
         public System.Action<FishAgent> Bit;      // raised when the fish truly bites
         public System.Action<FishAgent> Nibbled;  // small tug
+        public System.Action<FishAgent> FakeBit;  // looks like a bite (bobber dips) but only one thump: a trap for early yanks
 
         public void Init(FishSpecies sp, CeilingWater water, Transform head)
         {
@@ -68,7 +71,10 @@ namespace UpsideDownFishing
         public void AttractTo(Vector3 lure)
         {
             m_LurePos = lure;
-            m_Nibbles = Species.beginner ? Random.Range(0, 2) : Random.Range(1, 4);
+            // cautious (harder) fish test the bait more before committing
+            float d = FishFight.DifficultyOf(Species);
+            m_Nibbles = Species.beginner ? Random.Range(0, 2) : d < 0.5f ? Random.Range(1, 3) : Random.Range(2, 6);
+            m_Faked = false;
             SetState(State.Approaching);
         }
 
@@ -203,24 +209,31 @@ namespace UpsideDownFishing
                 {
                     Vector3 ahead = m_LurePos + Vector3.up * (Species.length * 0.6f);
                     Steer(ahead, Species.beginner ? Mathf.Max(m_Speed, 0.35f) * 1.2f : m_Speed * 0.8f, 2.5f);
-                    if ((transform.position - ahead).sqrMagnitude < 0.01f) SetState(State.Nibbling);
+                    if ((transform.position - ahead).sqrMagnitude < 0.01f) { SetState(State.Nibbling); m_PeckClock = 0f; m_PeckInterval = 1.2f; }
                     if (m_StateTime > 12f) LoseInterest();
                     break;
                 }
 
                 case State.Nibbling:
                 {
-                    // dart in and out of the lure
-                    float phase = Mathf.Repeat(m_StateTime, 1.4f);
-                    Vector3 basePos = m_LurePos + Vector3.up * (Species.length * 0.6f);
-                    Vector3 toLure = (m_LurePos - basePos).normalized;
-                    transform.position = Vector3.Lerp(transform.position, basePos + toLure * (phase < 0.25f ? 0.08f : 0f), Time.deltaTime * 10f);
-                    FaceDir(m_LurePos - transform.position, 6f);
-                    if (phase < Time.deltaTime * 1.01f && m_StateTime > 0.5f)
+                    // dart in and out of the lure; easy fish peck in an even rhythm, harder ones irregularly
+                    m_PeckClock += Time.deltaTime;
+                    if (m_PeckClock >= m_PeckInterval)
                     {
-                        if (m_Nibbles-- > 0) Nibbled?.Invoke(this);
+                        m_PeckClock = 0f;
+                        float d = FishFight.DifficultyOf(Species);
+                        m_PeckInterval = d >= 0.5f ? Random.Range(0.7f, 2.2f) : Random.Range(1.2f, 1.6f);
+                        if (m_Nibbles-- > 0)
+                        {
+                            if (!m_Faked && d >= 0.5f && Random.value < 0.3f) { m_Faked = true; FakeBit?.Invoke(this); }
+                            else Nibbled?.Invoke(this);
+                        }
                         else Bit?.Invoke(this);
                     }
+                    Vector3 basePos = m_LurePos + Vector3.up * (Species.length * 0.6f);
+                    Vector3 toLure = (m_LurePos - basePos).normalized;
+                    transform.position = Vector3.Lerp(transform.position, basePos + toLure * (m_PeckClock < 0.25f ? 0.08f : 0f), Time.deltaTime * 10f);
+                    FaceDir(m_LurePos - transform.position, 6f);
                     break;
                 }
 

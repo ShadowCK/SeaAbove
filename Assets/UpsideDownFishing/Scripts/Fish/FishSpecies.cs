@@ -10,8 +10,10 @@ namespace UpsideDownFishing
     public class FishSpecies
     {
         public string id;
-        public string displayName;       // shown to players
         public string englishName;
+        public string chineseName;
+        /// <summary>Name shown to players, in the current language.</summary>
+        public string displayName => Loc.T(englishName, chineseName);
         public Rarity rarity;
         public BodyShape shape;
         public Color topColor, bellyColor, finColor;
@@ -27,42 +29,53 @@ namespace UpsideDownFishing
         /// <summary>Beginner fish: bites quickly, keeps biting after a missed strike, fights
         /// briefly and gently and hardly ever throws the hook or snaps the line.</summary>
         public bool beginner;
-        public string description;
+        /// <summary>0..1 fight difficulty: bite window, snap grace, move speed, hook loss, hints (see FishFight.DifficultyOf).</summary>
+        public float difficulty;
+        public string descriptionEn, descriptionZh;
+        public string description => Loc.T(descriptionEn, descriptionZh);
 
         public static readonly List<FishSpecies> All = new List<FishSpecies>
         {
-            new FishSpecies { id = "mochi_fish", displayName = "Mochi Fish", englishName = "Mochi Fish", rarity = Rarity.Common, shape = BodyShape.Round,
+            new FishSpecies { id = "mochi_fish", englishName = "Mochi Fish", chineseName = "麻薯鱼", rarity = Rarity.Common, shape = BodyShape.Round,
                 topColor = new Color(1f, 0.72f, 0.68f), bellyColor = new Color(1f, 0.96f, 0.9f), finColor = new Color(0.55f, 0.9f, 0.9f),
                 length = 0.2f, swimSpeed = 0.3f, strength = 0.18f, stamina = 1.5f, spawnWeight = 8, coins = 3, beginner = true,
-                description = "Round, slow and always hungry. Once it bites, it never lets go. A beginner's best friend." },
-            new FishSpecies { id = "bubble_guppy", displayName = "Bubble Guppy", englishName = "Bubble Guppy", rarity = Rarity.Common, shape = BodyShape.Classic,
+                descriptionEn = "Round, slow and always hungry. Once it bites, it never lets go. A beginner's best friend.",
+                descriptionZh = "圆滚滚、慢吞吞，永远吃不饱。一旦咬钩就绝不松口，是新手最好的朋友。" },
+            new FishSpecies { id = "bubble_guppy", englishName = "Bubble Guppy", chineseName = "泡泡孔雀鱼", rarity = Rarity.Common, difficulty = 0.2f, shape = BodyShape.Classic,
                 topColor = new Color(1f, 0.55f, 0.2f), bellyColor = new Color(1f, 0.9f, 0.6f), finColor = new Color(1f, 0.35f, 0.4f),
                 length = 0.22f, swimSpeed = 0.45f, strength = 0.35f, stamina = 2.5f, spawnWeight = 10, coins = 5,
-                description = "Blows heart-shaped bubbles and loves to circle the ceiling lights." },
-            new FishSpecies { id = "cloud_minnow", displayName = "Cloud Minnow", englishName = "Cloud Minnow", rarity = Rarity.Common, shape = BodyShape.Classic,
+                descriptionEn = "Blows heart-shaped bubbles and loves to circle the ceiling lights.",
+                descriptionZh = "会吐爱心形状的泡泡，最喜欢绕着天花板的灯打转。" },
+            new FishSpecies { id = "cloud_minnow", englishName = "Cloud Minnow", chineseName = "云朵小鱼", rarity = Rarity.Common, difficulty = 0.25f, shape = BodyShape.Classic,
                 topColor = new Color(0.55f, 0.8f, 1f), bellyColor = Color.white, finColor = new Color(0.85f, 0.95f, 1f),
                 length = 0.18f, swimSpeed = 0.55f, strength = 0.3f, stamina = 2f, spawnWeight = 10, coins = 5,
-                description = "A little puff of cloud. Once caught, it drifts lazily around the room." },
-            new FishSpecies { id = "lantern_puff", displayName = "Lantern Puff", englishName = "Lantern Puff", rarity = Rarity.Uncommon, shape = BodyShape.Round,
+                descriptionEn = "A little puff of cloud. Once caught, it drifts lazily around the room.",
+                descriptionZh = "一小团软软的云。钓上来以后，会在房间里懒洋洋地飘来飘去。" },
+            new FishSpecies { id = "lantern_puff", englishName = "Lantern Puff", chineseName = "灯笼河豚", rarity = Rarity.Uncommon, difficulty = 0.45f, shape = BodyShape.Round,
                 topColor = new Color(1f, 0.85f, 0.25f), bellyColor = new Color(1f, 0.98f, 0.8f), finColor = new Color(1f, 0.6f, 0.2f), emission = new Color(0.25f, 0.18f, 0.02f),
                 length = 0.26f, swimSpeed = 0.25f, strength = 0.5f, stamina = 4f, spawnWeight = 5, coins = 15, unlockAfterCatches = 3,
-                description = "Glows warm from the inside and puffs up with a pop when pulled from the water." },
-            new FishSpecies { id = "ribbon_eel", displayName = "Ribbon Eel", englishName = "Ribbon Eel", rarity = Rarity.Uncommon, shape = BodyShape.Eel,
+                descriptionEn = "Glows warm from the inside and puffs up with a pop when pulled from the water.",
+                descriptionZh = "身体里透出暖暖的光，被拉出水面时会“啵”地一下鼓起来。" },
+            new FishSpecies { id = "ribbon_eel", englishName = "Ribbon Eel", chineseName = "缎带鳗", rarity = Rarity.Uncommon, difficulty = 0.55f, shape = BodyShape.Eel,
                 topColor = new Color(0.65f, 0.4f, 1f), bellyColor = new Color(1f, 0.75f, 0.95f), finColor = new Color(1f, 0.5f, 0.85f),
                 length = 0.6f, swimSpeed = 0.4f, strength = 0.65f, stamina = 5f, spawnWeight = 4, coins = 20, unlockAfterCatches = 5,
-                description = "Swims like a silk ribbon, tying itself into bows." },
-            new FishSpecies { id = "moon_koi", displayName = "Moon Koi", englishName = "Moon Koi", rarity = Rarity.Rare, shape = BodyShape.Classic,
+                descriptionEn = "Swims like a silk ribbon, tying itself into bows.",
+                descriptionZh = "游起来像一条丝带，还会把自己打成蝴蝶结。" },
+            new FishSpecies { id = "moon_koi", englishName = "Moon Koi", chineseName = "月光锦鲤", rarity = Rarity.Rare, difficulty = 0.7f, shape = BodyShape.Classic,
                 topColor = new Color(1f, 0.97f, 0.92f), bellyColor = new Color(1f, 0.6f, 0.55f), finColor = new Color(1f, 0.85f, 0.85f), emission = new Color(0.08f, 0.08f, 0.1f),
                 length = 0.42f, swimSpeed = 0.3f, strength = 0.75f, stamina = 6f, spawnWeight = 2, coins = 50, unlockAfterCatches = 8, minRodTier = 1,
-                description = "Only found in upside-down waters. Legend says it brings good luck." },
-            new FishSpecies { id = "starlight_ray", displayName = "Starlight Ray", englishName = "Starlight Ray", rarity = Rarity.Rare, shape = BodyShape.Ray,
+                descriptionEn = "Only found in upside-down waters. Legend says it brings good luck.",
+                descriptionZh = "只在颠倒的水域里才能找到。传说它会带来好运。" },
+            new FishSpecies { id = "starlight_ray", englishName = "Starlight Ray", chineseName = "星光鳐", rarity = Rarity.Rare, difficulty = 0.85f, shape = BodyShape.Ray,
                 topColor = new Color(0.15f, 0.2f, 0.55f), bellyColor = new Color(0.7f, 0.85f, 1f), finColor = new Color(0.3f, 0.45f, 0.95f), emission = new Color(0.05f, 0.1f, 0.25f),
                 length = 0.5f, swimSpeed = 0.35f, strength = 0.85f, stamina = 7f, spawnWeight = 1.5f, coins = 70, unlockAfterCatches = 12, minRodTier = 1,
-                description = "Its back is covered in stars. Floating in your room, it looks like a tiny night sky." },
-            new FishSpecies { id = "crystal_whalelet", displayName = "Crystal Whalelet", englishName = "Crystal Whalelet", rarity = Rarity.Legendary, shape = BodyShape.Whale,
+                descriptionEn = "Its back is covered in stars. Floating in your room, it looks like a tiny night sky.",
+                descriptionZh = "背上缀满了星星。漂浮在你的房间里，就像一小片夜空。" },
+            new FishSpecies { id = "crystal_whalelet", englishName = "Crystal Whalelet", chineseName = "水晶小鲸", rarity = Rarity.Legendary, difficulty = 1f, shape = BodyShape.Whale,
                 topColor = new Color(0.4f, 0.95f, 0.95f), bellyColor = new Color(0.9f, 1f, 1f), finColor = new Color(0.55f, 1f, 0.9f), emission = new Color(0.05f, 0.2f, 0.2f),
                 length = 0.8f, swimSpeed = 0.2f, strength = 1.0f, stamina = 10f, spawnWeight = 0.5f, coins = 200, unlockAfterCatches = 20, minRodTier = 2,
-                description = "Guardian of the sea above. Extremely rare." },
+                descriptionEn = "Guardian of the sea above. Extremely rare.",
+                descriptionZh = "头顶之海的守护者，极其罕见。" },
         };
 
         public static FishSpecies Get(string id) => All.Find(s => s.id == id);
@@ -77,7 +90,8 @@ namespace UpsideDownFishing
 
         public static string RarityName(Rarity r) => r switch
         {
-            Rarity.Common => "Common", Rarity.Uncommon => "Uncommon", Rarity.Rare => "Rare", _ => "Legendary",
+            Rarity.Common => Loc.T("Common", "普通"), Rarity.Uncommon => Loc.T("Uncommon", "少见"),
+            Rarity.Rare => Loc.T("Rare", "稀有"), _ => Loc.T("Legendary", "传说"),
         };
     }
 }
