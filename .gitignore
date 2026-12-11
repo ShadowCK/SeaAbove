@@ -15,3 +15,8 @@ obj/
 /output/
 /.video-tools/
 /.tripo/
+
+# Android signing key (never commit)
+Keystore/
+*.keystore
+*.jks
