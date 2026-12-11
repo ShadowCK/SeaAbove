@@ -5,7 +5,8 @@ namespace UpsideDownFishing
 {
     /// <summary>
     /// The anti-gravity fishing rod (right hand).
-    ///   Idle    : hold trigger, flick the rod up and release to cast. The bobber falls UP.
+    ///   Idle    : hold trigger, flick the rod forward and release to cast. The bobber sails out in a long
+    ///             arc and "falls" up into the ceiling sea (anti-gravity builds up after the release).
     ///   Waiting : bobber hangs under the ceiling surface, lure dangles up into the sea.
     ///   Bite    : bobber is yanked into the water — jerk the rod down (or pull trigger) to hook.
     ///   Fight   : trigger = reel. Keep the tension in the green; too much snaps the line,
@@ -23,6 +24,8 @@ namespace UpsideDownFishing
 
         public float rodLength = 1.1f;
         public float antiGravity = 5.5f;
+        [Tooltip("Seconds after the release over which anti-gravity builds up: the bobber first sails out, then curves up.")]
+        public float antiGravityRamp = 0.35f;
         public float maxLineLength = 7f;
 
         [Tooltip("The free hand that turns the reel crank (and its visual, snapped to the knob).")]
@@ -210,17 +213,19 @@ namespace UpsideDownFishing
             switch (CurrentState)
             {
                 case State.Idle:
-                    Hint = Loc.T("Hold the trigger, flick the rod UP and let go to cast at the ceiling!", "按住扳机，把鱼竿向上一甩，松开扳机，往天花板抛竿！");
+                    Hint = Loc.T("Hold the trigger, flick the rod FORWARD and let go: the bobber arcs up into the ceiling sea!", "按住扳机，把鱼竿向前一甩，松开扳机：浮漂会划出弧线飞进天花板的海里！");
                     ParkBobberAtTip(tip);
+                    ShowCastPreview(false, tip);
                     if (triggerPressed) SetState(State.Charging);
                     break;
 
                 case State.Charging:
-                    Hint = Loc.T("Flick up! Then release the trigger", "向上甩！然后松开扳机");
+                    Hint = Loc.T("Snap the rod forward and let go at its fastest moment!", "向前猛甩，在甩得最快的一瞬间松开扳机！");
                     ParkBobberAtTip(tip);
+                    ShowCastPreview(true, tip);
                     // the rod "loads" as it is flicked: a low hum that grows with tip speed
                     Haptics.SetBed(hand, 0.08f + 0.45f * Mathf.Clamp01(TipVelocity().magnitude / 4f), 120f);
-                    if (triggerReleased) Cast(tip);
+                    if (triggerReleased) { ShowCastPreview(false, tip); Cast(tip); }
                     break;
 
                 case State.Flying:
@@ -336,6 +341,115 @@ namespace UpsideDownFishing
             m_TipHistory.Enqueue((tip, Time.unscaledTime));
             while (m_TipHistory.Count > 0 && Time.unscaledTime - m_TipHistory.Peek().t > 0.1f) m_TipHistory.Dequeue();
             m_TipWorld = tip;
+            TrackSwing(tip);
+        }
+
+        // -------------------- swing analysis (casting) --------------------
+        // Every frame the rod tip's velocity and acceleration are measured (real time, lightly smoothed
+        // against tracking noise). The tip sits ~1.1 m out, so a wrist snap is amplified like a real rod.
+
+        struct SwingSample { public float t; public Vector3 v; public Vector3 a; }
+        readonly List<SwingSample> m_Swing = new List<SwingSample>();
+        Vector3 m_SwingVel, m_SwingAcc, m_PrevTip;
+        float m_PrevTipT;
+        bool m_HasPrevTip;
+
+        const float SwingWindow = 0.35f;       // seconds of swing kept for the analysis
+        const float PerfectWindow = 0.08f;     // release this soon after the speed peak = perfect
+
+        void TrackSwing(Vector3 tip)
+        {
+            float now = Time.unscaledTime;
+            float dt = now - m_PrevTipT;
+            if (m_HasPrevTip && dt > 1e-4f)
+            {
+                Vector3 rawV = Vector3.ClampMagnitude((tip - m_PrevTip) / dt, 25f);   // ignore tracking jumps
+                Vector3 v = Vector3.Lerp(m_SwingVel, rawV, 1f - Mathf.Exp(-dt / 0.018f));
+                Vector3 rawA = Vector3.ClampMagnitude((v - m_SwingVel) / dt, 400f);
+                m_SwingAcc = Vector3.Lerp(m_SwingAcc, rawA, 1f - Mathf.Exp(-dt / 0.03f));
+                m_SwingVel = v;
+                m_Swing.Add(new SwingSample { t = now, v = v, a = m_SwingAcc });
+                int drop = 0;
+                while (drop < m_Swing.Count && now - m_Swing[drop].t > SwingWindow) drop++;
+                if (drop > 0) m_Swing.RemoveRange(0, drop);
+            }
+            m_PrevTip = tip; m_PrevTipT = now; m_HasPrevTip = true;
+        }
+
+        struct CastShot
+        {
+            public Vector3 velocity;   // launch velocity of the bobber
+            public float peakSpeed;    // m/s, tip speed at the strongest moment of the swing
+            public float snap;         // m/s², how sharply the tip accelerated into that peak
+            public float late;         // seconds between the speed peak and the release
+            public float power;        // 0..1
+            public bool perfect;
+        }
+
+        /// <summary>
+        /// Reads the swing that just happened: its peak tip speed (power), how hard the tip was snapped into
+        /// that peak (acceleration bonus), the direction of travel around the peak (aim) and the release timing.
+        /// The real 3D direction is kept, but the elevation is compressed (the sea is only ~1 m above the tip)
+        /// and given a slight downward belly, so anti-gravity always bends the flight into a visible arc.
+        /// </summary>
+        CastShot SolveCast(Vector3 tip)
+        {
+            var shot = new CastShot();
+            Vector3 rodDir = tip - transform.position;
+            Vector3 aimH = new Vector3(rodDir.x, 0, rodDir.z);
+            if (aimH.sqrMagnitude < 1e-4f) aimH = new Vector3(transform.forward.x, 0, transform.forward.z);
+            if (aimH.sqrMagnitude < 1e-4f) aimH = Vector3.forward;
+            aimH.Normalize();
+
+            float now = Time.unscaledTime;
+            int peak = -1;
+            for (int i = 0; i < m_Swing.Count; i++)
+                if (now - m_Swing[i].t <= 0.25f && (peak < 0 || m_Swing[i].v.sqrMagnitude > m_Swing[peak].v.sqrMagnitude)) peak = i;
+            shot.peakSpeed = peak >= 0 ? m_Swing[peak].v.magnitude : 0f;
+
+            Vector3 dir;
+            if (shot.peakSpeed < 1.2f)
+            {
+                // no real swing: a gentle lob where the rod points
+                dir = aimH;
+                shot.late = 0f;
+            }
+            else
+            {
+                // direction: speed-weighted mean of the velocity while it was near its peak
+                Vector3 sum = Vector3.zero;
+                for (int i = 0; i < m_Swing.Count; i++)
+                {
+                    float sp = m_Swing[i].v.magnitude;
+                    if (sp >= shot.peakSpeed * 0.7f && Mathf.Abs(m_Swing[i].t - m_Swing[peak].t) <= 0.12f) sum += m_Swing[i].v * sp;
+                }
+                dir = sum.sqrMagnitude > 1e-6f ? sum.normalized : m_Swing[peak].v.normalized;
+                // snap: strongest acceleration along that direction in the 0.2 s that built up the peak
+                for (int i = 0; i <= peak; i++)
+                    if (m_Swing[peak].t - m_Swing[i].t <= 0.2f) shot.snap = Mathf.Max(shot.snap, Vector3.Dot(m_Swing[i].a, dir));
+                shot.late = now - m_Swing[peak].t;
+            }
+
+            // aim: the swing's own heading; a near-vertical flick borrows the rod's heading
+            Vector3 h = new Vector3(dir.x, 0, dir.z);
+            float hLen = h.magnitude;
+            Vector3 heading = hLen > 1e-3f ? h / hLen : aimH;
+            if (hLen < 0.5f) heading = Vector3.Slerp(aimH, heading, hLen / 0.5f).normalized;
+            float elev = Mathf.Asin(Mathf.Clamp(dir.y, -1f, 1f)) * Mathf.Rad2Deg;
+            elev = Mathf.Clamp(elev * 0.45f - 6f, -30f, 28f);
+            if (shot.peakSpeed < 1.2f) elev = -10f;
+
+            // power: peak tip speed plus a bonus for a sharp snap; a late release (after the rod has
+            // already stopped) loses some of it
+            float snap01 = Mathf.InverseLerp(15f, 90f, shot.snap);
+            float timing01 = 1f - Mathf.InverseLerp(PerfectWindow, 0.25f, shot.late);
+            shot.perfect = shot.peakSpeed >= 3f && shot.late <= PerfectWindow;
+            float speed = (shot.peakSpeed * 0.85f + snap01 * 2.5f) * Mathf.Lerp(0.65f, 1f, timing01) * (shot.perfect ? 1.1f : 1f);
+            speed = Mathf.Clamp(speed, 2.2f, 9f);
+            shot.power = Mathf.InverseLerp(2.2f, 9f, speed);
+            float er = elev * Mathf.Deg2Rad;
+            shot.velocity = (heading * Mathf.Cos(er) + Vector3.up * Mathf.Sin(er)) * speed;
+            return shot;
         }
 
         Vector3 TipVelocity()
@@ -355,25 +469,15 @@ namespace UpsideDownFishing
             m_Lure.position = m_Bobber.position + Vector3.up * 0.06f;
         }
 
-        void Cast(Vector3 tip)
+        /// <summary>One flight step (shared by the real flight and the aiming preview). Returns true at splashdown.</summary>
+        bool StepBobber(ref Vector3 p, ref Vector3 vel, float flightTime, float dt)
         {
-            Vector3 v = TipVelocity();
-            Vector3 rodDir = (tip - transform.position).normalized;
-            if (v.magnitude < 1.2f) v = rodDir * 2.5f + Vector3.up; // gentle lob still floats up
-            v = Vector3.ClampMagnitude(v * 1.3f, 9f);
-            m_BobberVel = v;
-            m_Bobber.position = tip;
-            sfx?.Play(SfxBank.Cast, tip);
-            Haptics.Play(hand, Hx.Cast, Mathf.Lerp(0.6f, 1f, Mathf.Clamp01(v.magnitude / 6f)));
-            SetState(State.Flying);
-        }
-
-        void FlyBobber()
-        {
-            // anti-gravity: things fall up toward the ceiling sea
-            m_BobberVel += Vector3.up * antiGravity * Time.deltaTime;
-            m_BobberVel *= 1f - 0.6f * Time.deltaTime;
-            Vector3 p = m_Bobber.position + m_BobberVel * Time.deltaTime;
+            // anti-gravity: things fall up toward the ceiling sea, after a short "throw" phase
+            float ramp = antiGravityRamp > 0f ? Mathf.SmoothStep(0f, 1f, flightTime / antiGravityRamp) : 1f;
+            vel += Vector3.up * antiGravity * ramp * dt;
+            vel.x *= 1f - 0.45f * dt; vel.z *= 1f - 0.45f * dt;   // air drag on the throw
+            vel.y *= 1f - 0.6f * dt;
+            p += vel * dt;
             var room = water.Room;
             // walls: bounce softly back inside the ceiling outline
             var xz = new Vector2(p.x, p.z);
@@ -381,14 +485,84 @@ namespace UpsideDownFishing
             {
                 var c = room.ClampInside(xz, 0.12f);
                 p.x = c.x; p.z = c.y;
-                m_BobberVel.x *= -0.3f; m_BobberVel.z *= -0.3f;
+                vel.x *= -0.3f; vel.z *= -0.3f;
             }
+            if (p.y >= water.SurfaceY - 0.02f) { p.y = water.SurfaceY - 0.02f; return true; }
+            return false;
+        }
+
+        void Cast(Vector3 tip)
+        {
+            var shot = SolveCast(tip);
+            m_BobberVel = shot.velocity;
+            m_Bobber.position = tip;
+            sfx?.Play(SfxBank.Cast, tip);
+            Haptics.Play(hand, Hx.Cast, Mathf.Lerp(0.55f, 1f, shot.power));
+            if (shot.perfect)
+            {
+                Message?.Invoke(Loc.T("Perfect release!", "完美出手！"));
+                Haptics.Play(hand, Hx.Cast, 1f);
+            }
+            Debug.Log($"[UDF] Cast peak={shot.peakSpeed:F2}m/s snap={shot.snap:F0}m/s2 late={shot.late * 1000f:F0}ms " +
+                      $"power={shot.power:F2} perfect={shot.perfect} launch={shot.velocity.magnitude:F2}m/s " +
+                      $"elev={Mathf.Asin(Mathf.Clamp(shot.velocity.normalized.y, -1f, 1f)) * Mathf.Rad2Deg:F0}deg");
+            SetState(State.Flying);
+        }
+
+        // ---- aiming preview while charging: a fading arc and a ring where the bobber will land
+        LineRenderer m_PreviewArc, m_PreviewRing;
+        readonly List<Vector3> m_PreviewPts = new List<Vector3>();
+
+        void ShowCastPreview(bool show, Vector3 tip)
+        {
+            if (m_PreviewArc == null)
+            {
+                m_PreviewArc = CreateLine("CastPreview", 0.006f, Color.white, 2);
+                var g = new Gradient();
+                g.SetKeys(new[] { new GradientColorKey(new Color(1f, 0.95f, 0.7f), 0f), new GradientColorKey(new Color(0.7f, 0.95f, 1f), 1f) },
+                          new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.55f, 0.25f), new GradientAlphaKey(0.35f, 1f) });
+                m_PreviewArc.colorGradient = g;
+                m_PreviewRing = CreateLine("CastTarget", 0.008f, new Color(1f, 0.92f, 0.55f, 0.75f), 33);
+            }
+            m_PreviewArc.enabled = m_PreviewRing.enabled = show;
+            if (!show) return;
+
+            // exactly where letting go right now would send it (same swing analysis as the real cast)
+            Vector3 vel = SolveCast(tip).velocity;
+            Vector3 p = tip;
+            m_PreviewPts.Clear();
+            m_PreviewPts.Add(p);
+            const float dt = 1f / 60f;
+            bool landed = false;
+            for (int i = 1; i < 240 && !landed; i++)
+            {
+                landed = StepBobber(ref p, ref vel, i * dt, dt);
+                if (i % 3 == 0 || landed) m_PreviewPts.Add(p);
+            }
+            m_PreviewArc.positionCount = m_PreviewPts.Count;
+            for (int i = 0; i < m_PreviewPts.Count; i++) m_PreviewArc.SetPosition(i, m_PreviewPts[i]);
+
+            m_PreviewRing.enabled = landed;
+            if (landed)
+            {
+                float r = 0.13f + 0.015f * Mathf.Sin(Time.unscaledTime * 5f);
+                float y = water.SurfaceY - 0.025f;
+                for (int i = 0; i < 33; i++)
+                {
+                    float a = i / 32f * Mathf.PI * 2f;
+                    m_PreviewRing.SetPosition(i, new Vector3(p.x + Mathf.Cos(a) * r, y, p.z + Mathf.Sin(a) * r));
+                }
+            }
+        }
+
+        void FlyBobber()
+        {
+            Vector3 p = m_Bobber.position;
+            bool splashed = StepBobber(ref p, ref m_BobberVel, m_StateTime, Time.deltaTime);
             m_Bobber.position = p;
             m_Lure.position = p + Vector3.up * 0.06f;
-            if (p.y >= water.SurfaceY - 0.02f)
+            if (splashed)
             {
-                p.y = water.SurfaceY - 0.02f;
-                m_Bobber.position = p;
                 SplashFx.Play(p, 0.35f);
                 sfx?.Play(SfxBank.Splash, p);
                 Haptics.Play(hand, Hx.Splashdown);

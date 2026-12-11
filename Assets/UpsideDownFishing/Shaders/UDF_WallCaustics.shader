@@ -61,6 +61,11 @@ Shader "UDF/WallCaustics"
                 float c = UDF_Caustics(float3(p.x, 0, p.y), _Scale);
                 float sharp = exp(-d / 0.25);
                 c = smoothstep(lerp(0.35, 0.1, sharp), lerp(1.3, 0.9, sharp), c);
+                // anti-aliasing: walls are mostly seen at grazing angles, where the thin lines shimmer;
+                // fade toward the mean brightness once a line is narrower than ~2 pixels
+                float2 duv = abs(ddx(p)) + abs(ddy(p));
+                float fp = max(duv.x, duv.y);
+                c = lerp(0.2, c, smoothstep(0.4, 0.12, fp * _Scale * 6.0));
                 float glow = _Glow * fade;
                 float lum = (c * _Intensity * (0.45 + 0.55 * sharp) + glow) * fade * _UDF_WaterOn;
                 return half4(_Color.rgb * lum, saturate(lum * _AlphaWrite));

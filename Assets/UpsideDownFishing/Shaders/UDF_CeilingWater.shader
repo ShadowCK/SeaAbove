@@ -173,22 +173,30 @@ Shader "UDF/CeilingWater"
                 return lerp(lerp(hash12(i), hash12(i + float2(1, 0)), u.x), lerp(hash12(i + float2(0, 1)), hash12(i + 1), u.x), u.y);
             }
 
+            // Anti-aliasing: fp = metres of surface covered by one pixel. A pattern with f cycles per metre
+            // aliases once fp * f approaches 0.5 (Nyquist), which on a ceiling seen at 1-3 m and at grazing
+            // angles turns fine detail into heavy stereo flicker. Each fine term fades out (to its average)
+            // before it gets there.
+            float AAFade(float cyclesPerMetre, float fp) { return smoothstep(0.4, 0.12, fp * cyclesPerMetre); }
+
             half4 frag (Varyings i) : SV_Target
             {
                 float t = _Time.y;
                 float2 xz = i.positionWS.xz;
                 float edge = i.uv.y;
                 float pin = smoothstep(0.0, 0.2, edge);
+                float2 dxz = abs(ddx(xz)) + abs(ddy(xz));
+                float fp = max(max(dxz.x, dxz.y), 1e-5);
 
                 // ---- normal: waves + ripples + capillaries + the rim lip
                 float h, hr; float2 g, gr;
                 Waves(xz, t, h, g);
                 Ripples(xz, t, hr, gr);
-                g = (g + gr) * pin;
+                g = (g + gr * AAFade(9.0, fp)) * pin;
                 float2 d1 = Dir(_WaveDir + 70), d2 = Dir(_WaveDir - 20);
                 float p1 = dot(d1, xz) * 41.0 - t * 5.1, p2 = dot(d2, xz) * 67.0 - t * 6.7;
-                g += _DetailStrength * (cos(p1) * 0.006 * 41.0 * d1 + cos(p2) * 0.0028 * 67.0 * d2) * 0.12;
-                g += _DetailStrength * (float2(vnoise(xz * 23 + t * 0.9), vnoise(xz * 23 - t * 0.8 + 17)) - 0.5) * 0.18;
+                g += _DetailStrength * (cos(p1) * 0.006 * 41.0 * d1 * AAFade(6.5, fp) + cos(p2) * 0.0028 * 67.0 * d2 * AAFade(10.7, fp)) * 0.12;
+                g += _DetailStrength * (float2(vnoise(xz * 23 + t * 0.9), vnoise(xz * 23 - t * 0.8 + 17)) - 0.5) * 0.18 * AAFade(23.0, fp);
                 float dR;
                 float rim = RimHeight(edge, xz, t, dR);
                 float2 wd = i.wallDir;
@@ -206,13 +214,21 @@ Shader "UDF/CeilingWater"
 
                 // ---- sunlit refraction network: sharp bright lines bent by the surface slope
                 float3 netP = float3(xz.x + g.x * 0.35, 0, xz.y + g.y * 0.35);
-                float net = UDF_Caustics(netP, _NetScale);
-                float net2 = UDF_Caustics(netP * 1.9 + 3.1, _NetScale);
-                trans += _ScatterColor.rgb * (net * 0.75 + net2 * 0.35) * _CausticNet * (1.0 - grazing * 0.6);
+                // the network lines are thin (about 1/6 of a cell): fade toward their mean brightness when tiny
+                // (one network only: each UDF_Caustics call is two 9-cell Voronoi layers, and this shader covers the
+                // whole ceiling at full resolution; a second, finer network cost more than the GPU budget allows)
+                float net = lerp(0.15, UDF_Caustics(netP, _NetScale), AAFade(_NetScale * 6.0, fp));
+                trans += _ScatterColor.rgb * (net * 1.0 + 0.05) * _CausticNet * (1.0 - grazing * 0.6);
 
                 // ---- sparkles: tiny bright glints where capillaries face the viewer
-                float sp = vnoise(xz * 70.0 + g * 40.0 + t * 1.5) * vnoise(xz * 53.0 - t * 1.1);
-                trans += _ScatterColor.rgb * smoothstep(0.55, 0.85, sp) * _Sparkle;
+                // (pixel-sized and moving: these flicker badly unless they are well resolved, so they only
+                // appear close up, and the glint sharpness is limited by how much the normal varies per pixel)
+                float spFade = AAFade(70.0, fp) * _Sparkle;
+                UNITY_BRANCH if (spFade > 0.001)
+                {
+                    float sp = vnoise(xz * 70.0 + g * 40.0 + t * 1.5) * vnoise(xz * 53.0 - t * 1.1);
+                    trans += _ScatterColor.rgb * smoothstep(0.55, 0.85, sp) * spFade;
+                }
 
                 // ---- light through thin crests
                 float3 Ls = normalize(_SunDir.xyz);
@@ -223,7 +239,10 @@ Shader "UDF/CeilingWater"
                 float3 R = reflect(-V, N);
                 half3 refl = _ReflectColor.rgb * lerp(0.7, 1.0, saturate(-R.y));
                 float3 Lg = normalize(_SpecDir.xyz);
-                float spec = min(pow(saturate(dot(N, normalize(Lg + V))), _Gloss) * _SpecIntensity, 0.8);
+                float3 dN = abs(ddx(N)) + abs(ddy(N));
+                float nVar = dot(dN, dN);
+                float gloss = _Gloss / (1.0 + _Gloss * nVar);           // Toksvig-style: wider, dimmer glint
+                float spec = min(pow(saturate(dot(N, normalize(Lg + V))), gloss) * _SpecIntensity * sqrt(gloss / _Gloss), 0.8);
 
                 half3 col = lerp(trans, refl, fresnel) + spec;
                 half a = lerp(_WaterTint.a, _DeepTint.a, smoothstep(0.1, 0.9, grazing));
@@ -231,10 +250,10 @@ Shader "UDF/CeilingWater"
                 a = saturate(a + spec * 0.3 + net * 0.15);
 
                 // ---- foam: rolling bands along the lip, broken by noise, plus fresh splashes
-                float n1 = vnoise(xz * 14 + t * 0.35), n2 = vnoise(xz * 41 - t * 0.6);
+                float n1 = vnoise(xz * 14 + t * 0.35), n2 = lerp(0.5, vnoise(xz * 41 - t * 0.6), AAFade(41.0, fp));
                 float foamNoise = n1 * 0.65 + n2 * 0.35;
                 float band = _FoamBand * (0.55 + 0.9 * n1);
-                float rolling = 0.5 + 0.5 * sin(edge * 55.0 - t * 2.6 + n1 * 6.0);    // waves rolling into the wall
+                float rolling = 0.5 + 0.5 * sin(edge * 55.0 - t * 2.6 + n1 * 6.0) * AAFade(8.8, fp);    // waves rolling into the wall
                 float foam = smoothstep(band, band * 0.2, edge) * smoothstep(0.3, 0.6, foamNoise + 0.2 * rolling);
                 foam = max(foam, smoothstep(0.035, 0.0, edge) * 0.9);                   // bright meniscus line
                 float rippleFoam = 0;

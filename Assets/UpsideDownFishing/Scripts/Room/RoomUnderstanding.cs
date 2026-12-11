@@ -65,6 +65,9 @@ namespace UpsideDownFishing
         void Publish(RoomModel room, string msg)
         {
             Geometry.MakeCCW(room.ceilingPolygon);
+            // The same room can arrive twice (scene-capture start + anchor-update callback). Rebuilding the
+            // whole sea for an identical room makes everything vanish for a frame, so ignore exact repeats.
+            if (Room != null && SameRoom(Room, room)) { CurrentStatus = Status.Ready; return; }
             Room = room;
             CurrentStatus = Status.Ready;
             m_StatusEn = msg; m_StatusZh = null;
@@ -72,7 +75,21 @@ namespace UpsideDownFishing
             RoomReady?.Invoke(room);
         }
 
+        static bool SameRoom(RoomModel a, RoomModel b)
+        {
+            if (a.fromSceneCapture != b.fromSceneCapture) return false;
+            if (Mathf.Abs(a.ceilingY - b.ceilingY) > 0.02f || Mathf.Abs(a.floorY - b.floorY) > 0.02f) return false;
+            if (a.ceilingPolygon.Count != b.ceilingPolygon.Count || a.obstacles.Count != b.obstacles.Count) return false;
+            for (int i = 0; i < a.ceilingPolygon.Count; i++)
+                if ((a.ceilingPolygon[i] - b.ceilingPolygon[i]).sqrMagnitude > 0.0004f) return false;
+            for (int i = 0; i < a.obstacles.Count; i++)
+                if ((a.obstacles[i].center - b.obstacles[i].center).sqrMagnitude > 0.0004f) return false;
+            return true;
+        }
+
 #if ENABLE_PICO_XR_SDK
+        bool m_Loading;
+
         void OnEnable() { PXR_Manager.SceneAnchorDataUpdated += OnSceneAnchorDataUpdated; }
         void OnDisable() { PXR_Manager.SceneAnchorDataUpdated -= OnSceneAnchorDataUpdated; }
 
@@ -97,7 +114,11 @@ namespace UpsideDownFishing
 
         async void LoadSceneData()
         {
-            var result = await PXR_MixedReality.QuerySceneAnchorAsync((PxrSemanticLabel[])null);
+            if (m_Loading) return;   // one query at a time: overlapping loads would publish the room twice
+            m_Loading = true;
+            (PxrResult result, List<ulong> anchorHandleList) result;
+            try { result = await PXR_MixedReality.QuerySceneAnchorAsync((PxrSemanticLabel[])null); }
+            finally { m_Loading = false; }
             if (this == null) return;
             if (result.result != PxrResult.SUCCESS)
             {
