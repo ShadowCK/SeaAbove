@@ -65,6 +65,7 @@ namespace UpsideDownFishing
         public System.Action JumpPenalty;
 
         readonly List<FishMove> m_Special = new List<FishMove>();
+        readonly List<(FishMove, float)> m_Weights = new List<(FishMove, float)>(6);
         FishMove m_LastMove = FishMove.Steady;
         float m_GoodTime, m_BadTime;
         bool m_Bowed, m_HasJumped;
@@ -251,7 +252,8 @@ namespace UpsideDownFishing
 
         void PickNext()
         {
-            var w = new List<(FishMove, float)>();
+            var w = m_Weights;
+            w.Clear();
             bool afterEffort = m_LastMove == FishMove.Rush || m_LastMove == FishMove.SideRun || m_LastMove == FishMove.Jump;
             if (Phase == FightPhase.Tug)
             {
@@ -275,12 +277,12 @@ namespace UpsideDownFishing
                 if (w[k].Item1 == m_LastMove && m_LastMove != FishMove.Steady) w[k] = (w[k].Item1, w[k].Item2 * 0.2f);
 
             // every fight gets at least one leap: the first move near the surface is a jump
-            if (Phase == FightPhase.Surface && !m_HasJumped && Allows(FishMove.Jump)) w = new List<(FishMove, float)> { (FishMove.Jump, 1f) };
+            if (Phase == FightPhase.Surface && !m_HasJumped && Allows(FishMove.Jump)) { w.Clear(); w.Add((FishMove.Jump, 1f)); }
 
-            float sum = 0; foreach (var e in w) sum += e.Item2;
+            float sum = 0; for (int k = 0; k < w.Count; k++) sum += w[k].Item2;
             float r = Random.value * sum;
             var pick = FishMove.Steady;
-            foreach (var e in w) { r -= e.Item2; if (r <= 0) { pick = e.Item1; break; } }
+            for (int k = 0; k < w.Count; k++) { r -= w[k].Item2; if (r <= 0) { pick = w[k].Item1; break; } }
 
             float dur = pick switch
             {

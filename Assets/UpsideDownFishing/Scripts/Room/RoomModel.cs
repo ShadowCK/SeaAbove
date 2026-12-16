@@ -59,7 +59,7 @@ namespace UpsideDownFishing
         public bool Contains(Vector2 p, float margin = 0f)
         {
             if (!Geometry.PointInPolygon(p, ceilingPolygon)) return false;
-            return margin <= 0f || Geometry.DistanceToPolygonEdge(p, ceilingPolygon) >= margin;
+            return margin <= 0f || Geometry.DistanceSqrToPolygonEdge(p, ceilingPolygon) >= margin * margin;
         }
 
         /// <summary>Closest point that is inside the polygon by at least <paramref name="margin"/>.</summary>

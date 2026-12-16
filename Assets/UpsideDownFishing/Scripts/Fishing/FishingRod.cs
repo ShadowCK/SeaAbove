@@ -56,6 +56,8 @@ namespace UpsideDownFishing
         public System.Action<string> Message;
 
         // visuals
+        Camera m_Cam;
+        Camera MainCam => m_Cam != null ? m_Cam : (m_Cam = Camera.main);
         MeshFilter m_RodMesh;
         MeshRenderer m_RodRenderer;
         Transform m_Bobber, m_Lure, m_Reel;
@@ -95,6 +97,8 @@ namespace UpsideDownFishing
             m_RodMesh.sharedMesh.MarkDynamic();
             m_RodRenderer = rodGo.AddComponent<MeshRenderer>();
             m_RodRenderer.sharedMaterial = UDFAssets.Toon_(Color.white);
+            m_RodRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            m_RodRenderer.receiveShadows = false;
 
             if (TryBuildRealisticRod())
             {
@@ -172,15 +176,24 @@ namespace UpsideDownFishing
             lr.startColor = lr.endColor = c;
             lr.numCapVertices = 2;
             lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            lr.receiveShadows = false;
             return lr;
         }
 
-        void ApplyRodLook() => RebuildRodMesh(0, Vector3.zero);
+        void ApplyRodLook()
+        {
+            m_RodLookDirty = true;
+            RebuildRodMesh(0, Vector3.zero);
+        }
 
         void OnDestroy()
         {
             if (m_Bobber) Destroy(m_Bobber.gameObject);
             if (m_Lure) Destroy(m_Lure.gameObject);
+            if (m_RodMesh != null && m_RodMesh.sharedMesh != null) Destroy(m_RodMesh.sharedMesh);
+            if (m_BlankMat != null) Destroy(m_BlankMat);
+            if (m_GuideMat != null) Destroy(m_GuideMat);
+            if (m_WrapMat != null) Destroy(m_WrapMat);
         }
 
         void SetState(State s)
@@ -553,7 +566,8 @@ namespace UpsideDownFishing
 
         // ---- aiming preview while charging: a fading arc and a ring where the bobber will land
         LineRenderer m_PreviewArc, m_PreviewRing;
-        readonly List<Vector3> m_PreviewPts = new List<Vector3>();
+        readonly Vector3[] m_PreviewArr = new Vector3[96];
+        readonly Vector3[] m_PreviewRingArr = new Vector3[33];
 
         void ShowCastPreview(bool show, Vector3 tip)
         {
@@ -566,25 +580,29 @@ namespace UpsideDownFishing
                 m_PreviewArc.colorGradient = g;
                 m_PreviewRing = CreateLine("CastTarget", 0.008f, new Color(1f, 0.92f, 0.55f, 0.75f), 33);
             }
-            m_PreviewArc.enabled = m_PreviewRing.enabled = show;
-            if (!show) return;
+            if (m_PreviewArc.enabled != show) m_PreviewArc.enabled = show;
+            if (!show)
+            {
+                if (m_PreviewRing.enabled) m_PreviewRing.enabled = false;
+                return;
+            }
 
             // exactly where letting go right now would send it (same swing analysis as the real cast)
             Vector3 vel = SolveCast(tip).velocity;
             Vector3 p = FlexTip;
-            m_PreviewPts.Clear();
-            m_PreviewPts.Add(p);
+            int count = 0;
+            m_PreviewArr[count++] = p;
             const float dt = 1f / 60f;
             bool landed = false;
             for (int i = 1; i < 240 && !landed; i++)
             {
                 landed = StepBobber(ref p, ref vel, i * dt, dt);
-                if (i % 3 == 0 || landed) m_PreviewPts.Add(p);
+                if ((i % 3 == 0 || landed) && count < m_PreviewArr.Length) m_PreviewArr[count++] = p;
             }
-            m_PreviewArc.positionCount = m_PreviewPts.Count;
-            for (int i = 0; i < m_PreviewPts.Count; i++) m_PreviewArc.SetPosition(i, m_PreviewPts[i]);
+            m_PreviewArc.positionCount = count;
+            m_PreviewArc.SetPositions(m_PreviewArr);
 
-            m_PreviewRing.enabled = landed;
+            if (m_PreviewRing.enabled != landed) m_PreviewRing.enabled = landed;
             if (landed)
             {
                 float r = 0.13f + 0.015f * Mathf.Sin(Time.unscaledTime * 5f);
@@ -592,8 +610,9 @@ namespace UpsideDownFishing
                 for (int i = 0; i < 33; i++)
                 {
                     float a = i / 32f * Mathf.PI * 2f;
-                    m_PreviewRing.SetPosition(i, new Vector3(p.x + Mathf.Cos(a) * r, y, p.z + Mathf.Sin(a) * r));
+                    m_PreviewRingArr[i] = new Vector3(p.x + Mathf.Cos(a) * r, y, p.z + Mathf.Sin(a) * r);
                 }
+                m_PreviewRing.SetPositions(m_PreviewRingArr);
             }
         }
 
@@ -723,7 +742,7 @@ namespace UpsideDownFishing
 
         Vector3 HeadRight()
         {
-            var cam = Camera.main;
+            var cam = MainCam;
             Vector3 r = cam != null ? cam.transform.right : transform.right;
             r.y = 0;
             return r.sqrMagnitude > 1e-4f ? r.normalized : Vector3.right;
@@ -1016,7 +1035,7 @@ namespace UpsideDownFishing
             m_LineSagVel = 0f;
 
             Vector3 S = new Vector3(fishPos.x, water.SurfaceY, fishPos.z);
-            var cam = Camera.main;
+            var cam = MainCam;
             Vector3 H = cam != null ? cam.transform.position : transform.position + Vector3.up * 0.4f;
             Vector3 fwd = cam != null ? cam.transform.forward : transform.forward;
 
@@ -1049,7 +1068,7 @@ namespace UpsideDownFishing
             var sp = fish.Species;
             Vector3 P = Bezier(m_JumpS, m_JumpC, m_JumpS2, air);
             Vector3 vel = BezierTangent(m_JumpS, m_JumpC, m_JumpS2, air);
-            var cam = Camera.main;
+            var cam = MainCam;
             Vector3 H = cam != null ? cam.transform.position : P + Vector3.down;
 
             // time slows once the line has gone slack and hangs (fallback: just before the top)
@@ -1127,14 +1146,38 @@ namespace UpsideDownFishing
         // A move counts as learned after it has been countered twice (persisted); until then its
         // hint is shown even on fish that otherwise give no coaching.
         const int LearnedAfter = 2;
+        static readonly int[] s_LearnedCounts = { -1, -1, -1, -1, -1, -1 };
+        int m_SnapHintPct = -1;
+        Language m_SnapHintLang;
+        string m_SnapHintText;
         static string LearnedKey(FishMove m) => "udf.learned." + m;
         static bool IsLearned(FishMove m)
         {
+            int idx = (int)m;
+            if ((uint)idx < (uint)s_LearnedCounts.Length)
+            {
+                if (s_LearnedCounts[idx] < 0)
+                {
+                    try { s_LearnedCounts[idx] = PlayerPrefs.GetInt(LearnedKey(m), 0); } catch { s_LearnedCounts[idx] = 0; }
+                }
+                return s_LearnedCounts[idx] >= LearnedAfter;
+            }
             try { return PlayerPrefs.GetInt(LearnedKey(m), 0) >= LearnedAfter; } catch { return false; }
         }
         static void MarkCountered(FishMove m)
         {
-            try { PlayerPrefs.SetInt(LearnedKey(m), PlayerPrefs.GetInt(LearnedKey(m), 0) + 1); } catch { }
+            int idx = (int)m;
+            int next = 1;
+            try
+            {
+                int prev = (uint)idx < (uint)s_LearnedCounts.Length && s_LearnedCounts[idx] >= 0
+                    ? s_LearnedCounts[idx]
+                    : PlayerPrefs.GetInt(LearnedKey(m), 0);
+                next = prev + 1;
+                PlayerPrefs.SetInt(LearnedKey(m), next);
+            }
+            catch { }
+            if ((uint)idx < (uint)s_LearnedCounts.Length) s_LearnedCounts[idx] = next;
         }
 
         string FightHint(FishFight f, bool cranking, bool otherTracked, bool tired)
@@ -1143,7 +1186,16 @@ namespace UpsideDownFishing
             int dragPct = Mathf.RoundToInt(Drag * 100);
             bool coach = FishFight.ShowsHints(f.Species);
             if (m_PointingAtFish && coach) return Loc.T("Don't point the rod tip at the fish! Hold the rod at an angle to the line", "别把竿尖对着鱼！让鱼竿和鱼线保持一个夹角");
-            if (Tension > 0.95f && coach) return Loc.T($"Line's about to snap! Reel slower, or push the left stick down to loosen the drag ({dragPct}%)", $"线快断了！摇慢一点，或者把左摇杆往下推调松卸力（{dragPct}%）");
+            if (Tension > 0.95f && coach)
+            {
+                if (m_SnapHintPct != dragPct || m_SnapHintLang != Loc.Current || m_SnapHintText == null)
+                {
+                    m_SnapHintPct = dragPct;
+                    m_SnapHintLang = Loc.Current;
+                    m_SnapHintText = Loc.T($"Line's about to snap! Reel slower, or push the left stick down to loosen the drag ({dragPct}%)", $"线快断了！摇慢一点，或者把左摇杆往下推调松卸力（{dragPct}%）");
+                }
+                return m_SnapHintText;
+            }
             if (LineLength > maxLineLength * 0.85f) return Loc.T("Almost out of line! Push the left stick up to tighten the drag", "线快放完了！把左摇杆往上推，调紧卸力");
             if (m_Crank != null && !cranking && otherTracked && f.Move != FishMove.Rush && !f.JumpTelegraph && f.JumpAir < 0)
                 return ActionHint(FishingAction.Reel, "Grip the crank with your left hand and turn it", "左手按握持键抓摇把，转圈收线");
@@ -1158,11 +1210,11 @@ namespace UpsideDownFishing
                 case FishMove.Rest:
                     return ActionHint(FishingAction.Reel, "Reel fast now!", "现在快速收线！");
                 case FishMove.SideRun:
-                {
-                    string right = Loc.T("right", "右"), left = Loc.T("left", "左");
-                    string back = f.SideDir > 0 ? left : right;
-                    return ActionHint(FishingAction.PullLeft, $"Pull the rod to the {back}", $"把鱼竿往{back}拉");
-                }
+                    if (f.SideDir > 0)
+                        return f.CounterOk ? Loc.T("Hold it! Keep pulling it back to the left", "稳住！继续往左拉回来")
+                                           : ActionHint(FishingAction.PullLeft, "It's running right! Pull the rod to the left", "它往右冲了！把鱼竿往左拉");
+                    return f.CounterOk ? Loc.T("Hold it! Keep pulling it back to the right", "稳住！继续往右拉回来")
+                                       : ActionHint(FishingAction.PullLeft, "It's running left! Pull the rod to the right", "它往左冲了！把鱼竿往右拉");
                 case FishMove.HeadShake:
                     return f.CounterOk ? Loc.T("Head shake! Keep the line tight!", "它在甩头！保持鱼线绷紧！") : ActionHint(FishingAction.Reel, "Line slack! Reel to keep the hook in", "鱼线太松！收线，防止脱钩");
                 case FishMove.Jump:
@@ -1217,7 +1269,7 @@ namespace UpsideDownFishing
             var sp = fish.Species;
             bool rare = sp.rarity >= Rarity.Rare;
             SlowMo.Play(rare ? 0.2f : 0.28f, 0.08f, rare ? 1.1f : 0.8f, 0.4f);
-            Vector3 eye = Camera.main != null ? Camera.main.transform.position : m_TipWorld;
+            Vector3 eye = MainCam != null ? MainCam.transform.position : m_TipWorld;
             sfx?.Play(SfxBank.SlowIn, eye + Vector3.down * 0.1f, 0.9f, true);
             sfx?.Play(SfxBank.Shimmer, m_DangleFrom, 0.6f, true);
             Haptics.Play(ReelHand, Hx.ApexThump, 0.8f);
@@ -1306,7 +1358,7 @@ namespace UpsideDownFishing
                 m_DripTimer -= dt;
                 if (m_DripTimer <= 0) { SplashFx.Drip(fish.transform.position - fish.transform.forward * L * 0.35f); m_DripTimer = 0.09f; }
                 if (Random.value < dt * 5f) Haptics.Play(hand, Hx.Flop, Random.Range(0.6f, 1f));
-                if (Camera.main != null && Random.value < dt * 1.5f && (fish.transform.position - Camera.main.transform.position).magnitude < 0.8f)
+                if (MainCam != null && Random.value < dt * 1.5f && (fish.transform.position - MainCam.transform.position).sqrMagnitude < 0.64f)
                     LensDrops.Splash(1, fish.transform.position);   // a thrashing fish right in your face flicks water at you
                 if (m_LandFxOn && m_JumpFx != null)
                 {
@@ -1430,9 +1482,10 @@ namespace UpsideDownFishing
         void UpdateLine(Vector3 tip)
         {
             bool show = CurrentState != State.Idle && CurrentState != State.Charging && (CurrentState != State.Landed || m_Dangle != null);
-            m_Line.enabled = show;
-            m_Leader.enabled = show && CurrentState != State.Retrieving;
-            m_Bobber.gameObject.SetActive(true);
+            if (m_Line.enabled != show) m_Line.enabled = show;
+            bool showLeader = show && CurrentState != State.Retrieving;
+            if (m_Leader.enabled != showLeader) m_Leader.enabled = showLeader;
+            if (!m_Bobber.gameObject.activeSelf) m_Bobber.gameObject.SetActive(true);
             SimulateRope(tip, m_Bobber.position, Time.deltaTime);
             if (!show) return;
 
@@ -1463,8 +1516,8 @@ namespace UpsideDownFishing
                 }
                 if (m_RopeBlend > 0.001f) p = Vector3.Lerp(p, m_Rope[i], m_RopeBlend);
                 m_LinePts[i] = p;
-                m_Line.SetPosition(i, p);
             }
+            m_Line.SetPositions(m_LinePts);
             m_Leader.SetPosition(0, m_Bobber.position);
             m_Leader.SetPosition(1, m_Lure.position);
         }
@@ -1620,6 +1673,28 @@ namespace UpsideDownFishing
         Vector3 m_ButtPos;
         Material m_BlankMat, m_GuideMat, m_WrapMat;
         readonly MeshKit[] m_Kits = { new MeshKit(), new MeshKit(), new MeshKit() };
+        readonly List<Vector3> m_RingPts = new List<Vector3>(16);
+        readonly List<float> m_RingRads = new List<float>(16);
+        readonly Vector3[] m_Seg2Pts = new Vector3[2];
+        readonly float[] m_Seg2Rads = new float[2];
+        readonly List<Vector3> m_MergedVerts = new List<Vector3>(2048);
+        readonly List<Vector3> m_MergedNorms = new List<Vector3>(2048);
+        readonly int[] m_SubOffsets = new int[3];
+        readonly MeshKit m_FallbackKit = new MeshKit();
+        readonly List<Vector3> m_GripPath = new List<Vector3>(4);
+        readonly List<float> m_GripRadii = new List<float>(4);
+        readonly List<Vector3> m_ShaftPath = new List<Vector3>(12);
+        readonly List<float> m_ShaftRadii = new List<float>(12);
+        bool m_RodLookDirty = true;
+        float m_LastBend = -1f;
+        Vector3 m_LastBendDir;
+
+        void AddSeg2(MeshKit k, Vector3 a, Vector3 b, float ra, float rb, int sides)
+        {
+            m_Seg2Pts[0] = a; m_Seg2Pts[1] = b;
+            m_Seg2Rads[0] = ra; m_Seg2Rads[1] = rb;
+            k.Tube(m_Seg2Pts, m_Seg2Rads, Color.white, sides);
+        }
 
         bool TryBuildRealisticRod()
         {
@@ -1639,12 +1714,14 @@ namespace UpsideDownFishing
             var mr = butt.AddComponent<MeshRenderer>();
             mr.sharedMaterials = m_Model.materials;
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
 
             m_BlankMat = new Material(blank);
             m_GuideMat = new Material(guide);
             m_WrapMat = new Material(wrap);
             m_RodRenderer.sharedMaterials = new[] { m_BlankMat, m_GuideMat, m_WrapMat };
             m_RodRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            m_RodRenderer.receiveShadows = false;
 
             // the reel is part of the scanned model; keep an empty pivot so reeling code still works
             m_Reel = new GameObject("ReelPivot").transform;
@@ -1652,14 +1729,21 @@ namespace UpsideDownFishing
             return true;
         }
 
-        void RebuildRealisticRod(float bend, Vector3 bendDirLocal)
+        void RebuildRealisticRod(float bend, Vector3 bendDirLocal, bool updateColors)
         {
-            var rod = collection.CurrentRod;
-            // glossy navy blank with gold trim; the rod tier shows as a subtle tint + wrap colour
-            m_BlankMat.SetColor("_BaseColor", Color.Lerp(new Color(0.03f, 0.06f, 0.2f), rod.color, 0.18f));
-            m_WrapMat.SetColor("_BaseColor", Color.Lerp(new Color(0.95f, 0.72f, 0.28f), rod.accent, 0.3f));
+            if (updateColors)
+            {
+                var rod = collection.CurrentRod;
+                // glossy navy blank with gold trim; the rod tier shows as a subtle tint + wrap colour
+                m_BlankMat.SetColor("_BaseColor", Color.Lerp(new Color(0.03f, 0.06f, 0.2f), rod.color, 0.18f));
+                m_WrapMat.SetColor("_BaseColor", Color.Lerp(new Color(0.95f, 0.72f, 0.28f), rod.accent, 0.3f));
+            }
 
-            foreach (var kit in m_Kits) { kit.v.Clear(); kit.n.Clear(); kit.c.Clear(); kit.uv.Clear(); kit.t.Clear(); }
+            for (int i = 0; i < m_Kits.Length; i++)
+            {
+                var kit = m_Kits[i];
+                kit.v.Clear(); kit.n.Clear(); kit.c.Clear(); kit.uv.Clear(); kit.t.Clear();
+            }
             MeshKit blankK = m_Kits[0], guideK = m_Kits[1], wrapK = m_Kits[2];
 
             // the blank starts a few cm inside the reel seat so the joint is hidden
@@ -1681,7 +1765,7 @@ namespace UpsideDownFishing
             blankK.Tube(m_Path, m_Radii, Color.white, 10);
             // winding check: slim collar where the blank leaves the reel seat
             Vector3 axis0 = (straightTip - start).normalized;
-            blankK.Tube(new[] { seatEnd - axis0 * 0.004f, seatEnd + axis0 * 0.006f }, new[] { r0 * 1.3f, r0 * 1.15f }, Color.white, 12);
+            AddSeg2(blankK, seatEnd - axis0 * 0.004f, seatEnd + axis0 * 0.006f, r0 * 1.3f, r0 * 1.15f, 12);
 
             // guides hang on the reel side (spinning rod), rings face along the blank
             for (int g = 0; g < k_GuideT.Length; g++)
@@ -1697,51 +1781,57 @@ namespace UpsideDownFishing
                 Vector3 c = p + down * (stand + ringR);
 
                 // ring
-                var ring = new List<Vector3>(); var ringRad = new List<float>();
+                m_RingPts.Clear(); m_RingRads.Clear();
+                float ringThick = Mathf.Max(0.0008f, ringR * 0.12f);
                 for (int s = 0; s <= 14; s++)
                 {
                     float a = s / 14f * Mathf.PI * 2f;
-                    ring.Add(c + (down * Mathf.Cos(a) + side * Mathf.Sin(a)) * ringR);
-                    ringRad.Add(Mathf.Max(0.0008f, ringR * 0.12f));
+                    m_RingPts.Add(c + (down * Mathf.Cos(a) + side * Mathf.Sin(a)) * ringR);
+                    m_RingRads.Add(ringThick);
                 }
-                guideK.Tube(ring, ringRad, Color.white, 5);
+                guideK.Tube(m_RingPts, m_RingRads, Color.white, 5);
                 // two-leg frame
                 float leg = Mathf.Max(0.0006f, ringR * 0.07f);
                 Vector3 top = c - down * ringR;
-                guideK.Tube(new[] { p + down * br * 0.8f - fwd * ringR * 0.9f, top }, new[] { leg, leg }, Color.white, 4);
-                guideK.Tube(new[] { p + down * br * 0.8f + fwd * ringR * 0.5f, top }, new[] { leg, leg }, Color.white, 4);
+                AddSeg2(guideK, p + down * br * 0.8f - fwd * ringR * 0.9f, top, leg, leg, 4);
+                AddSeg2(guideK, p + down * br * 0.8f + fwd * ringR * 0.5f, top, leg, leg, 4);
                 // thread wraps either side of the foot
                 float wl = Mathf.Max(0.006f, ringR * 0.7f);
-                wrapK.Tube(new[] { p - fwd * (ringR * 0.9f + wl), p - fwd * ringR * 0.5f }, new[] { br * 1.12f, br * 1.12f }, Color.white, 10);
-                wrapK.Tube(new[] { p + fwd * ringR * 0.3f, p + fwd * (ringR * 0.5f + wl) }, new[] { br * 1.12f, br * 1.12f }, Color.white, 10);
+                AddSeg2(wrapK, p - fwd * (ringR * 0.9f + wl), p - fwd * ringR * 0.5f, br * 1.12f, br * 1.12f, 10);
+                AddSeg2(wrapK, p + fwd * ringR * 0.3f, p + fwd * (ringR * 0.5f + wl), br * 1.12f, br * 1.12f, 10);
             }
             // hook keeper wrap at the start of the blank and the tip-top
-            wrapK.Tube(new[] { seatEnd + axis0 * 0.006f, seatEnd + axis0 * 0.026f }, new[] { r0 * 1.08f, r0 * 1.08f }, Color.white, 10);
+            AddSeg2(wrapK, seatEnd + axis0 * 0.006f, seatEnd + axis0 * 0.026f, r0 * 1.08f, r0 * 1.08f, 10);
             Vector3 tipFwd = (m_Path[N] - m_Path[N - 1]).normalized;
-            var tipRing = new List<Vector3>(); var tipRad = new List<float>();
+            m_RingPts.Clear(); m_RingRads.Clear();
             Vector3 tDown = Vector3.ProjectOnPlane(down0, tipFwd).normalized, tSide = Vector3.Cross(tipFwd, tDown);
             Vector3 tc = tip + tipFwd * 0.004f;
             for (int s = 0; s <= 10; s++)
             {
                 float a = s / 10f * Mathf.PI * 2f;
-                tipRing.Add(tc + (tDown * Mathf.Cos(a) + tSide * Mathf.Sin(a)) * 0.0032f);
-                tipRad.Add(0.0007f);
+                m_RingPts.Add(tc + (tDown * Mathf.Cos(a) + tSide * Mathf.Sin(a)) * 0.0032f);
+                m_RingRads.Add(0.0007f);
             }
-            guideK.Tube(tipRing, tipRad, Color.white, 4);
-            guideK.Tube(new[] { tip - tipFwd * 0.006f, tc - tipFwd * 0.001f }, new[] { 0.0021f, 0.0016f }, Color.white, 6);
+            guideK.Tube(m_RingPts, m_RingRads, Color.white, 4);
+            AddSeg2(guideK, tip - tipFwd * 0.006f, tc - tipFwd * 0.001f, 0.0021f, 0.0016f, 6);
 
             var mesh = m_RodMesh.sharedMesh;
             mesh.Clear();
-            var verts = new List<Vector3>(blankK.v.Count + guideK.v.Count + wrapK.v.Count);
-            var norms = new List<Vector3>(verts.Capacity);
-            int[] offsets = new int[3];
-            for (int k = 0; k < 3; k++) { offsets[k] = verts.Count; verts.AddRange(m_Kits[k].v); norms.AddRange(m_Kits[k].n); }
-            mesh.SetVertices(verts); mesh.SetNormals(norms);
+            m_MergedVerts.Clear();
+            m_MergedNorms.Clear();
+            for (int k = 0; k < 3; k++)
+            {
+                m_SubOffsets[k] = m_MergedVerts.Count;
+                m_MergedVerts.AddRange(m_Kits[k].v);
+                m_MergedNorms.AddRange(m_Kits[k].n);
+            }
+            mesh.SetVertices(m_MergedVerts); mesh.SetNormals(m_MergedNorms);
             mesh.subMeshCount = 3;
             for (int k = 0; k < 3; k++)
             {
                 var tris = m_Kits[k].t;
-                for (int i = 0; i < tris.Count; i++) tris[i] += offsets[k];
+                int off = m_SubOffsets[k];
+                if (off != 0) for (int i = 0; i < tris.Count; i++) tris[i] += off;
                 mesh.SetTriangles(tris, k);
             }
             mesh.RecalculateBounds();
@@ -1753,7 +1843,16 @@ namespace UpsideDownFishing
         void RebuildRodMesh(float bend, Vector3 bendDirLocal)
         {
             if (m_RodMesh == null) return;
-            if (m_Model != null) { RebuildRealisticRod(bend, bendDirLocal); return; }
+            bool lookDirty = m_RodLookDirty;
+            if (!lookDirty && (bend != 0f || m_LastBend == 0f)
+                && Mathf.Abs(bend - m_LastBend) < 0.0015f
+                && (bend < 0.001f || (bendDirLocal - m_LastBendDir).sqrMagnitude < 0.0002f))
+                return;
+            m_RodLookDirty = false;
+            m_LastBend = bend;
+            m_LastBendDir = bendDirLocal;
+
+            if (m_Model != null) { RebuildRealisticRod(bend, bendDirLocal, lookDirty); return; }
             var rod = collection.CurrentRod;
             m_Path.Clear(); m_Radii.Clear();
             Vector3 handle = new Vector3(0, 0, -0.12f);
@@ -1768,13 +1867,17 @@ namespace UpsideDownFishing
                 m_Path.Add(p);
                 m_Radii.Add(Mathf.Lerp(0.016f, 0.003f, Mathf.Pow(t, 0.7f)));
             }
-            var k = new MeshKit();
-            k.Tube(m_Path.GetRange(0, 3), m_Radii.GetRange(0, 3), rod.accent, 8);   // grip
-            k.Tube(m_Path.GetRange(2, N - 1), m_Radii.GetRange(2, N - 1), rod.color, 8);
-            k.Ellipsoid(m_Path[N], Vector3.one * 0.008f, rod.accent, rod.accent, 4, 6);
+            m_FallbackKit.v.Clear(); m_FallbackKit.n.Clear(); m_FallbackKit.c.Clear(); m_FallbackKit.uv.Clear(); m_FallbackKit.t.Clear();
+            m_GripPath.Clear(); m_GripRadii.Clear();
+            for (int i = 0; i < 3; i++) { m_GripPath.Add(m_Path[i]); m_GripRadii.Add(m_Radii[i]); }
+            m_ShaftPath.Clear(); m_ShaftRadii.Clear();
+            for (int i = 2; i <= N; i++) { m_ShaftPath.Add(m_Path[i]); m_ShaftRadii.Add(m_Radii[i]); }
+            m_FallbackKit.Tube(m_GripPath, m_GripRadii, rod.accent, 8);   // grip
+            m_FallbackKit.Tube(m_ShaftPath, m_ShaftRadii, rod.color, 8);
+            m_FallbackKit.Ellipsoid(m_Path[N], Vector3.one * 0.008f, rod.accent, rod.accent, 4, 6);
             var mesh = m_RodMesh.sharedMesh;
             mesh.Clear();
-            mesh.SetVertices(k.v); mesh.SetNormals(k.n); mesh.SetColors(k.c); mesh.SetTriangles(k.t, 0);
+            mesh.SetVertices(m_FallbackKit.v); mesh.SetNormals(m_FallbackKit.n); mesh.SetColors(m_FallbackKit.c); mesh.SetTriangles(m_FallbackKit.t, 0);
             mesh.RecalculateBounds();
         }
     }

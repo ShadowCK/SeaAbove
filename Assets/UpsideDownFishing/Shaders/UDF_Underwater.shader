@@ -81,6 +81,7 @@ Shader "UDF/Underwater"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 float3 p = v.positionOS.xyz;
                 if (_SwimAmp > 0)
@@ -125,66 +126,80 @@ Shader "UDF/Underwater"
             // light), skin glistening wet. Reflects the glowing sea overhead (Fresnel), sharp
             // highlights from the light coming through the water, a thin water film sliding over
             // the body and beaded droplets that sparkle.
-            half3 WetSkin(half3 col, half3 albedo, float3 n, float3 V, float3 pOS)
+            half3 WetSkin(half3 col, half3 albedo, half3 n, half3 V, float3 pOS)
             {
-                float3 Lw = normalize(float3(0.25, 1.0, 0.15));          // light through the sea above
-                half3 airLit = albedo * (half3(0.5, 0.53, 0.56) + half3(1.0, 0.97, 0.92) * saturate(dot(n, Lw) * 0.6 + 0.4) * 0.8);
-                col = lerp(col, airLit, _Wet * 0.65);
-                half lum = dot(col, half3(0.299, 0.587, 0.114));
-                col = lerp(col, lerp(lum.xxx, col, 1.3) * 0.9, _Wet);    // wet = deeper, more saturated
+                half3 Lw = normalize(half3(0.25h, 1.0h, 0.15h));          // light through the sea above
+                half3 airLit = albedo * (half3(0.5h, 0.53h, 0.56h) + half3(1.0h, 0.97h, 0.92h) * saturate(dot(n, Lw) * 0.6h + 0.4h) * 0.8h);
+                col = lerp(col, airLit, _Wet * 0.65h);
+                half lum = dot(col, half3(0.299h, 0.587h, 0.114h));
+                col = lerp(col, lerp(lum.xxx, col, 1.3h) * 0.9h, _Wet);    // wet = deeper, more saturated
 
-                float nv = saturate(dot(n, V));
-                float3 R = reflect(-V, n);
-                half3 seaSky = lerp(half3(0.5, 0.55, 0.6), half3(0.6, 0.95, 1.0) * 1.35, smoothstep(-0.15, 0.6, R.y));
-                float F = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
-                col = lerp(col, seaSky, F * 0.7 * _Wet);
+                half nv = saturate(dot(n, V));
+                half3 R = reflect(-V, n);
+                half3 seaSky = lerp(half3(0.5h, 0.55h, 0.6h), half3(0.6h, 0.95h, 1.0h) * 1.35h, smoothstep(-0.15h, 0.6h, R.y));
+                half invNv = 1.0h - nv;
+                half invNv2 = invNv * invNv;
+                half F = 0.04h + 0.96h * (invNv2 * invNv2 * invNv);
+                col = lerp(col, seaSky, F * 0.7h * _Wet);
 
-                float nh = saturate(dot(n, normalize(Lw + V)));
-                col += half3(1.0, 0.98, 0.92) * (pow(nh, 220.0) * 2.2 + pow(nh, 36.0) * 0.22) * _Wet;
+                half nh = max(dot(n, normalize(Lw + V)), 1e-4h);
+                half nh2 = nh * nh;
+                half nh4 = nh2 * nh2;
+                col += half3(1.0h, 0.98h, 0.92h) * ((half)pow((float)nh, 220.0) * 2.2h + (half)pow((float)nh, 36.0) * 0.22h) * _Wet;
 
                 float t = _Time.y;
-                float film = sin(pOS.z * 55.0 + t * 7.0 + sin(pOS.x * 70.0 + pOS.y * 60.0) * 2.5);
-                col += smoothstep(0.93, 1.0, film) * (1.0 - nv * 0.6) * 0.35 * _Wet * half3(0.85, 0.95, 1.0);
+                half film = (half)sin(pOS.z * 55.0 + t * 7.0 + sin(pOS.x * 70.0 + pOS.y * 60.0) * 2.5);
+                col += smoothstep(0.93h, 1.0h, film) * (1.0h - nv * 0.6h) * 0.35h * _Wet * half3(0.85h, 0.95h, 1.0h);
 
                 float3 g = pOS * 140.0;
                 float3 cell = floor(g);
-                float2 h = udf_hash22(cell.xy + cell.z * 7.13);
-                float3 f = frac(g) - 0.5 - float3(h - 0.5, h.x - h.y) * 0.4;
-                float drop = smoothstep(0.3, 0.05, length(f)) * step(0.8, h.x);
-                col += drop * (0.55 + 0.45 * sin(t * 9.0 + h.y * 40.0)) * (0.3 + pow(nh, 4.0) * 1.6) * _Wet;
+                half2 h = (half2)udf_hash22(cell.xy + cell.z * 7.13);
+                half3 f = (half3)frac(g) - 0.5h - half3(h - 0.5h, h.x - h.y) * 0.4h;
+                half drop = smoothstep(0.3h, 0.05h, length(f)) * step(0.8h, h.x);
+                col += drop * (0.55h + 0.45h * (half)sin(t * 9.0 + (float)h.y * 40.0)) * (0.3h + nh4 * 1.6h) * _Wet;
                 return col;
             }
 
             half4 frag (Varyings i, bool front : SV_IsFrontFace) : SV_Target
             {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
                 half4 tex = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv);
-                half3 albedo = tex.rgb * _BaseColor.rgb * lerp(half3(1, 1, 1), i.color.rgb, _UseVertexColor);
+                half3 albedo = tex.rgb * _BaseColor.rgb * lerp(half3(1.0h, 1.0h, 1.0h), i.color.rgb, _UseVertexColor);
 
-                float3 n = normalize(i.normalWS);
-                float3 tng = i.tangentWS.xyz;
-                if (dot(tng, tng) > 1e-4)
+                half3 n = (half3)normalize(i.normalWS);
+                half3 tng = (half3)i.tangentWS.xyz;
+                if (dot(tng, tng) > 1e-4h)
                 {
                     half3 nTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv), _BumpScale);
                     tng = normalize(tng - n * dot(tng, n));
-                    float3 b = cross(n, tng) * (i.tangentWS.w > 0 ? 1.0 : -1.0);
+                    half3 b = cross(n, tng) * (i.tangentWS.w > 0 ? 1.0h : -1.0h);
                     n = normalize(tng * nTS.x + b * nTS.y + n * nTS.z);
                 }
                 if (!front) n = -n;
 
+                float3 camWS = GetCameraPositionWS();
+                half3 V = (half3)normalize(camWS - i.positionWS);
+
                 // in the sea the light comes through the surface below; in the aquarium from the lamp above
-                float tankUp = _TankLit > 1.5 ? -1.0 : 1.0;
-                half3 col = _TankLit > 0.5 ? UDF_TankLighting(albedo, n, i.positionWS, _Smoothness, _Caustics, tankUp)
-                                           : UDF_SeaLighting(albedo, n, i.positionWS, _Smoothness, _Caustics);
+                half tankUp = _TankLit > 1.5h ? -1.0h : 1.0h;
+                half3 col = _TankLit > 0.5h ? UDF_TankLighting(albedo, n, i.positionWS, _Smoothness, _Caustics, tankUp, V)
+                                            : UDF_SeaLighting(albedo, n, i.positionWS, _Smoothness, _Caustics, V);
                 // thin blades let light through: the shaded side still glows with the blade colour
-                float3 L = _TankLit > 0.5 ? float3(0, tankUp, 0) : normalize(_UDF_SeaLightDir.xyz);
-                col += albedo * _UDF_SeaLightColor.rgb * _Translucency * saturate(-dot(n, L) + 0.2) * 0.6;
-                float3 V = normalize(GetCameraPositionWS() - i.positionWS);
-                col += _RimLight * pow(1.0 - saturate(dot(n, V)), 3.0) * half3(0.8, 0.95, 1.0);
-                if (_Wet > 0.001) col = WetSkin(col, albedo, n, V, i.positionOS);
-                col = UDF_RoomTint(col, 0.85);   // glow (rarity emission) is not dimmed by the room
+                if (_Translucency > 0.001h)
+                {
+                    half3 L = _TankLit > 0.5h ? half3(0.0h, tankUp, 0.0h) : (half3)normalize(_UDF_SeaLightDir.xyz);
+                    col += albedo * (half3)_UDF_SeaLightColor.rgb * _Translucency * saturate(-dot(n, L) + 0.2h) * 0.6h;
+                }
+                if (_RimLight > 0.001h)
+                {
+                    half rimBase = 1.0h - saturate(dot(n, V));
+                    col += _RimLight * (rimBase * rimBase * rimBase) * half3(0.8h, 0.95h, 1.0h);
+                }
+                UNITY_BRANCH if (_Wet > 0.001h) col = WetSkin(col, albedo, n, V, i.positionOS);
+                col = UDF_RoomTint(col, 0.85h);   // glow (rarity emission) is not dimmed by the room
                 col += _Emission.rgb;
-                col = UDF_ApplyWaterFog(col, i.positionWS);
-                return half4(col, 1);
+                col = UDF_ApplyWaterFog(col, i.positionWS, camWS);
+                return half4(col, 1.0h);
             }
             ENDHLSL
         }

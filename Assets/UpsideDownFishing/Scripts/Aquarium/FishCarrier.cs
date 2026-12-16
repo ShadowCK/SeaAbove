@@ -49,9 +49,13 @@ namespace UpsideDownFishing
         float m_HeldTime, m_ClosedIconTimer, m_ThrashTimer;
         Vector3 m_PrevHandPos, m_HandVel;
 
+        static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
+
         Transform m_Icon;
+        Mesh m_IconMesh;
         Material m_IconMat;
-        Texture2D m_OpenTex, m_ClosedTex;
+        Texture2D m_OpenTex, m_ClosedTex, m_ShownTex;
+        Camera m_CamFallback;
         float m_IconScale;
 
         /// <summary>The rod offers the fish hanging on the line each frame it can be grabbed.</summary>
@@ -66,15 +70,22 @@ namespace UpsideDownFishing
             quad.SetUVs(0, new[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1) });
             quad.SetTriangles(new[] { 0, 2, 1, 0, 3, 2 }, 0);
             quad.RecalculateBounds();
+            m_IconMesh = quad;
             m_IconMat = UDFAssets.New(UDFAssets.Icon);
-            m_IconMat.SetTexture("_BaseMap", m_OpenTex);
+            m_IconMat.SetTexture(BaseMapId, m_OpenTex);
+            m_ShownTex = m_OpenTex;
             var go = MeshKit.Spawn("GrabIcon", quad, m_IconMat, null);
             go.GetComponent<MeshRenderer>().sortingOrder = 10;
             m_Icon = go.transform;
             m_Icon.gameObject.SetActive(false);
         }
 
-        void OnDestroy() { if (m_Icon != null) Destroy(m_Icon.gameObject); }
+        void OnDestroy()
+        {
+            if (m_Icon != null) Destroy(m_Icon.gameObject);
+            if (m_IconMesh != null) Destroy(m_IconMesh);
+            if (m_IconMat != null) Destroy(m_IconMat);
+        }
 
         bool GripDown()
         {
@@ -250,12 +261,15 @@ namespace UpsideDownFishing
             FishAgent target = Near != null ? Near : (Held != null && m_ClosedIconTimer > 0 ? Held : null);
             bool show = target != null;
             m_IconScale = Mathf.MoveTowards(m_IconScale, show ? 1f : 0f, dt * 8f);
-            m_Icon.gameObject.SetActive(m_IconScale > 0.01f);
-            if (!show && m_IconScale <= 0.01f) return;
+            bool iconActive = m_IconScale > 0.01f;
+            if (m_Icon.gameObject.activeSelf != iconActive) m_Icon.gameObject.SetActive(iconActive);
+            if (!show && !iconActive) return;
             if (target == null) return;
-            m_IconMat.SetTexture("_BaseMap", Near != null ? m_OpenTex : m_ClosedTex);
+            var wantTex = Near != null ? m_OpenTex : m_ClosedTex;
+            if (wantTex != m_ShownTex) { m_ShownTex = wantTex; m_IconMat.SetTexture(BaseMapId, wantTex); }
 
-            Vector3 eye = head != null ? head.position : Camera.main.transform.position;
+            if (head == null && m_CamFallback == null) m_CamFallback = Camera.main;
+            Vector3 eye = head != null ? head.position : (m_CamFallback != null ? m_CamFallback.transform.position : Vector3.zero);
             Vector3 fp = target.transform.position;
             Vector3 toEye = (eye - fp).normalized;
             float L = target.Species.length;

@@ -18,18 +18,30 @@ namespace UpsideDownFishing
         }
 
         public static float DistanceToPolygonEdge(Vector2 p, IList<Vector2> poly)
+            => Mathf.Sqrt(DistanceSqrToPolygonEdge(p, poly));
+
+        public static float DistanceSqrToPolygonEdge(Vector2 p, IList<Vector2> poly)
         {
             float best = float.MaxValue;
-            for (int i = 0, j = poly.Count - 1; i < poly.Count; j = i++)
-                best = Mathf.Min(best, DistanceToSegment(p, poly[j], poly[i]));
+            int n = poly.Count;
+            for (int i = 0, j = n - 1; i < n; j = i++)
+            {
+                float d2 = DistanceSqrToSegment(p, poly[j], poly[i]);
+                if (d2 < best) best = d2;
+            }
             return best;
         }
 
         public static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
+            => Mathf.Sqrt(DistanceSqrToSegment(p, a, b));
+
+        public static float DistanceSqrToSegment(Vector2 p, Vector2 a, Vector2 b)
         {
             Vector2 ab = b - a;
-            float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / Mathf.Max(ab.sqrMagnitude, 1e-6f));
-            return Vector2.Distance(p, a + ab * t);
+            float sq = ab.sqrMagnitude;
+            float t = sq > 1e-6f ? Mathf.Clamp01(Vector2.Dot(p - a, ab) / sq) : 0f;
+            Vector2 d = p - (a + ab * t);
+            return d.sqrMagnitude;
         }
 
         public static float SignedArea(IList<Vector2> poly)

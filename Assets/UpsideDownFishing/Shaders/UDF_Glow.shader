@@ -37,6 +37,7 @@ Shader "UDF/Glow"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.positionCS = TransformObjectToHClip(v.positionOS.xyz);
                 o.uv = v.uv;
@@ -46,22 +47,24 @@ Shader "UDF/Glow"
 
             half4 frag (Varyings i) : SV_Target
             {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
                 half4 c = i.color;
-                if (_Soft > 0)
+                if (_Soft > 0.0h)
                 {
-                    float d = length(i.uv - 0.5) * 2;
+                    half d = length((half2)i.uv - 0.5h) * 2.0h;
                     // bubble: bright rim + soft centre
-                    half a = smoothstep(1.0, 0.8, d) * (0.35 + 0.65 * smoothstep(0.5, 0.95, d));
-                    c.a *= lerp(1, a, _Soft);
+                    half a = smoothstep(1.0h, 0.8h, d) * (0.35h + 0.65h * smoothstep(0.5h, 0.95h, d));
+                    c.a *= lerp(1.0h, a, _Soft);
                 }
-                if (_Star > 0)
+                if (_Star > 0.0h)
                 {
                     // four-point glint: bright core + thin cross rays (sparkling droplets)
-                    float2 p = (i.uv - 0.5) * 2.0;
-                    half core = smoothstep(0.32, 0.0, length(p));
-                    half rays = smoothstep(0.08, 0.0, abs(p.x)) * smoothstep(1.0, 0.0, abs(p.y))
-                              + smoothstep(0.08, 0.0, abs(p.y)) * smoothstep(1.0, 0.0, abs(p.x));
-                    c.a *= lerp(1, saturate(core + rays * 0.85), _Star);
+                    half2 p = ((half2)i.uv - 0.5h) * 2.0h;
+                    half core = smoothstep(0.32h, 0.0h, length(p));
+                    half2 ap = abs(p);
+                    half rays = smoothstep(0.08h, 0.0h, ap.x) * smoothstep(1.0h, 0.0h, ap.y)
+                              + smoothstep(0.08h, 0.0h, ap.y) * smoothstep(1.0h, 0.0h, ap.x);
+                    c.a *= lerp(1.0h, saturate(core + rays * 0.85h), _Star);
                 }
                 return c;
             }

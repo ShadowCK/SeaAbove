@@ -22,11 +22,16 @@ Shader "UDF/DepthOccluder"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.positionCS = TransformObjectToHClip(v.positionOS.xyz);
                 return o;
             }
-            half4 frag (Varyings i) : SV_Target { return 0; }
+            half4 frag (Varyings i) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                return 0;
+            }
             ENDHLSL
         }
     }

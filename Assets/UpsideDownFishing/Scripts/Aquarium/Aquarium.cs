@@ -35,14 +35,38 @@ namespace UpsideDownFishing
 
         static readonly Color Slate = new Color(0.17f, 0.19f, 0.24f);
 
+        static readonly int HighlightId = Shader.PropertyToID("_Highlight");
+        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+
         Material m_GlassMat, m_RimGlowMat;
         float m_Highlight, m_HighlightTarget;
+        bool m_HighlightDirty = true;
         readonly List<TankFish> m_Fish = new List<TankFish>();
+        readonly List<Object> m_OwnedResources = new List<Object>();
+
+        T Track<T>(T resource) where T : Object
+        {
+            if (resource != null) m_OwnedResources.Add(resource);
+            return resource;
+        }
+
+        void ClearOwnedResources()
+        {
+            for (int i = 0; i < m_OwnedResources.Count; i++)
+                if (m_OwnedResources[i] != null) Destroy(m_OwnedResources[i]);
+            m_OwnedResources.Clear();
+            m_GlassMat = null;
+            m_RimGlowMat = null;
+        }
+
+        void OnDestroy() => ClearOwnedResources();
 
         public void Build(RoomModel room, Transform head)
         {
             for (int i = transform.childCount - 1; i >= 0; i--) Destroy(transform.GetChild(i).gameObject);
+            ClearOwnedResources();
             m_Fish.Clear();
+            m_HighlightDirty = true;
 
             Tank = new GameObject("Tank").transform;
             Tank.SetParent(transform, false);
@@ -140,7 +164,7 @@ namespace UpsideDownFishing
             foreach (float sx in new[] { -1f, 1f })
                 foreach (float sz in new[] { -1f, 1f })
                     rim.Box(new Vector3(sx * (W * 0.5f - 0.005f), H * 0.5f, sz * (D * 0.5f - 0.005f)), new Vector3(0.014f, H, 0.014f), Slate);
-            MeshKit.Spawn("Frame", rim.Build("AquariumFrame"), UDFAssets.Toon_(Color.white), Tank);
+            MeshKit.Spawn("Frame", Track(rim.Build("AquariumFrame")), Track(UDFAssets.Toon_(Color.white)), Tank);
 
             // water: held up against the lid; the box is mounted upside down so the TankWater
             // shader draws its surface (ripples, fresnel, meniscus) on the downward-facing bottom
@@ -148,14 +172,14 @@ namespace UpsideDownFishing
             Vector3 ws = new Vector3(W - Glass * 2f - 0.002f, top - SurfaceY, D - Glass * 2f - 0.002f);
             var water = new MeshKit();
             water.Box(new Vector3(0, ws.y * 0.5f, 0), ws, Color.white);
-            var waterMat = UDFAssets.New(UDFAssets.TankWater);
+            var waterMat = Track(UDFAssets.New(UDFAssets.TankWater));
             // a strong tint: in MR the real room shows through, pale water just disappears
             waterMat.SetColor("_ShallowColor", new Color(0.2f, 0.72f, 0.97f));
             waterMat.SetColor("_DeepColor", new Color(0.03f, 0.32f, 0.72f));
             waterMat.SetFloat("_Absorb", 3f);
             waterMat.SetFloat("_MaxAlpha", 0.72f);
             waterMat.SetVector("_Size", new Vector4(ws.x, ws.y, ws.z, 0));
-            var waterGo = MeshKit.Spawn("Water", water.Build("AquariumWater"), waterMat, Tank);
+            var waterGo = MeshKit.Spawn("Water", Track(water.Build("AquariumWater")), waterMat, Tank);
             waterGo.transform.localPosition = new Vector3(0, top, 0);
             waterGo.transform.localRotation = Quaternion.Euler(0, 0, 180f);
             waterGo.GetComponent<MeshRenderer>().sortingOrder = 1;
@@ -179,7 +203,8 @@ namespace UpsideDownFishing
             Panel(new Vector3(0, H + 0.002f, 0), Vector3.right * hw, Vector3.back * hd, Vector3.up);
             glass.SetVertices(vs); glass.SetNormals(ns); glass.SetUVs(0, us); glass.SetTriangles(ts, 0);
             glass.RecalculateBounds();
-            m_GlassMat = UDFAssets.New(UDFAssets.Glass);
+            Track(glass);
+            m_GlassMat = Track(UDFAssets.New(UDFAssets.Glass));
             // looked at from below the walls are seen at grazing angles: keep the fresnel low
             // or they turn milky and hide the hanging decor
             m_GlassMat.SetFloat("_FresnelAlpha", 0.16f);
@@ -202,8 +227,8 @@ namespace UpsideDownFishing
             Edge(new Vector3(gx, gy, -gz), new Vector3(-gx, gy, -gz), Vector3.forward);
             Edge(new Vector3(gx, gy, gz), new Vector3(gx, gy, -gz), Vector3.left);
             Edge(new Vector3(-gx, gy, -gz), new Vector3(-gx, gy, gz), Vector3.right);
-            m_RimGlowMat = UDFAssets.Glow_(new Color(1, 1, 1, 0));
-            var glowGo = MeshKit.Spawn("OpeningGlow", glow.Build("OpeningGlow"), m_RimGlowMat, Tank);
+            m_RimGlowMat = Track(UDFAssets.Glow_(new Color(1, 1, 1, 0)));
+            var glowGo = MeshKit.Spawn("OpeningGlow", Track(glow.Build("OpeningGlow")), m_RimGlowMat, Tank);
             glowGo.GetComponent<MeshRenderer>().sortingOrder = 3;
         }
 
@@ -294,7 +319,9 @@ namespace UpsideDownFishing
             var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Cone; sh.angle = 4; sh.radius = 0.02f;
             var noise = ps.noise; noise.enabled = true; noise.strength = 0.025f; noise.frequency = 1.5f;
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.sharedMaterial = UDFAssets.New(UDFAssets.Bubble);
+            r.sharedMaterial = UDFAssets.Base(UDFAssets.Bubble);
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
             r.sortingOrder = 1;
             ps.Play();
         }
@@ -356,12 +383,14 @@ namespace UpsideDownFishing
 
         void Update()
         {
+            if (m_Highlight <= 0f && m_HighlightTarget <= 0f && !m_HighlightDirty) return;
             m_Highlight = Mathf.MoveTowards(m_Highlight, m_HighlightTarget, Time.deltaTime * 4f);
-            if (m_GlassMat != null) m_GlassMat.SetFloat("_Highlight", m_Highlight * 0.6f);
+            m_HighlightDirty = m_Highlight > 0f || m_HighlightTarget > 0f;
+            if (m_GlassMat != null) m_GlassMat.SetFloat(HighlightId, m_Highlight * 0.6f);
             if (m_RimGlowMat != null)
             {
-                float pulse = 0.85f + 0.15f * Mathf.Sin(Time.time * (2.5f + 4f * m_Highlight));
-                m_RimGlowMat.SetColor("_BaseColor", new Color(1, 1, 1, m_Highlight * pulse));
+                float pulse = m_Highlight > 0f ? 0.85f + 0.15f * Mathf.Sin(Time.time * (2.5f + 4f * m_Highlight)) : 0f;
+                m_RimGlowMat.SetColor(BaseColorId, new Color(1, 1, 1, m_Highlight * pulse));
             }
         }
     }

@@ -25,27 +25,44 @@ namespace UpsideDownFishing
         static readonly Vector4[] s_Ripples = new Vector4[4];
         static int s_RippleIndex;
         static readonly int RipplesId = Shader.PropertyToID("_UDF_Ripples");
+        readonly List<Object> m_OwnedResources = new List<Object>();
+
+        T Track<T>(T resource) where T : Object
+        {
+            if (resource != null) m_OwnedResources.Add(resource);
+            return resource;
+        }
+
+        void ClearOwnedResources()
+        {
+            for (int i = 0; i < m_OwnedResources.Count; i++)
+                if (m_OwnedResources[i] != null) Destroy(m_OwnedResources[i]);
+            m_OwnedResources.Clear();
+        }
 
         public void Build(RoomModel room)
         {
             Room = room;
             foreach (Transform c in transform) Destroy(c.gameObject);
+            ClearOwnedResources();
             for (int i = 0; i < 4; i++) s_Ripples[i] = new Vector4(0, 0, 0, -100);
             Shader.SetGlobalVectorArray(RipplesId, s_Ripples);
 
-            var surfaceMat = UDFAssets.New(UDFAssets.CeilingWater);
+            var surfaceMat = Track(UDFAssets.New(UDFAssets.CeilingWater));
             m_SurfaceMat = surfaceMat;
             StartRippleJob();
             if (s_RippleTex != null) surfaceMat.SetTexture("_RippleTex", s_RippleTex);   // else Update assigns it when ready
             m_WaveL = surfaceMat.GetFloat("_WaveLength"); m_WaveA = surfaceMat.GetFloat("_WaveHeight");
             m_WaveDir = surfaceMat.GetFloat("_WaveDir"); m_WaveChop = surfaceMat.GetFloat("_Choppiness");
             m_WaveTime = surfaceMat.GetFloat("_WaveTimeScale");
-            MeshKit.Spawn("WaterSurface", BuildSurface(room.ceilingPolygon, SurfaceY), surfaceMat, transform);
+            var surfaceMesh = Track(BuildSurface(room.ceilingPolygon, SurfaceY));
+            MeshKit.Spawn("WaterSurface", surfaceMesh, surfaceMat, transform);
 
-            var volMat = UDFAssets.New(UDFAssets.WaterVolume);
+            var volMat = Track(UDFAssets.New(UDFAssets.WaterVolume));
             volMat.SetFloat("_SurfaceY", SurfaceY);
             volMat.SetFloat("_Depth", depth);
-            MeshKit.Spawn("SeaVolume", BuildVolume(room.ceilingPolygon, SurfaceY, SeabedY), volMat, transform);
+            var volMesh = Track(BuildVolume(room.ceilingPolygon, SurfaceY, SeabedY));
+            MeshKit.Spawn("SeaVolume", volMesh, volMat, transform);
             SetSeaGlobals(volMat);
 
             BuildKelp(room);
@@ -83,7 +100,7 @@ namespace UpsideDownFishing
                 for (int r = 0; r < rows; r++) { int i0 = s + r * 2; k.Tri(i0, i0 + 1, i0 + 3); k.Tri(i0, i0 + 3, i0 + 2); }
                 along += len;
             }
-            var go = MeshKit.Spawn("WallCaustics", k.Build("WallCaustics"), UDFAssets.New(UDFAssets.WallCaustics), transform);
+            var go = MeshKit.Spawn("WallCaustics", Track(k.Build("WallCaustics")), UDFAssets.Base(UDFAssets.WallCaustics), transform);
             go.GetComponent<MeshRenderer>().receiveShadows = false;
         }
 
@@ -128,13 +145,13 @@ namespace UpsideDownFishing
                 Quad(top - du - dw, top + du - dw, top + du + dw, top - du + dw);
             }
 
-            var mat = UDFAssets.New(UDFAssets.WallCaustics);
+            var mat = Track(UDFAssets.New(UDFAssets.WallCaustics));
             mat.SetFloat("_Floor", 1f);
             mat.SetFloat("_Intensity", 0.55f);
             mat.SetFloat("_Falloff", 2.6f);
             mat.SetFloat("_Scale", 1.5f);
             mat.renderQueue = 3004;   // before the wall caustics / water
-            var go = MeshKit.Spawn("FloorCaustics", k.Build("FloorCaustics"), mat, transform);
+            var go = MeshKit.Spawn("FloorCaustics", Track(k.Build("FloorCaustics")), mat, transform);
             go.GetComponent<MeshRenderer>().receiveShadows = false;
         }
 
@@ -263,7 +280,11 @@ namespace UpsideDownFishing
             Shader.SetGlobalVector("_UDF_SeaLightColor", new Color(1f, 1f, 0.94f) * 1.45f);   // sunny shallow reef
         }
 
-        void OnDestroy() => Shader.SetGlobalFloat("_UDF_WaterOn", 0f);
+        void OnDestroy()
+        {
+            Shader.SetGlobalFloat("_UDF_WaterOn", 0f);
+            ClearOwnedResources();
+        }
 
         /// <summary>Registers an expanding ripple ring on the surface.</summary>
         public static void AddRipple(Vector3 worldPos)
@@ -315,10 +336,11 @@ namespace UpsideDownFishing
             for (int i = baseIdx; i < k.uv.Count; i++) k.uv[i] = new Vector2(0, 1f);
 
             // tessellate so the vertex shader's waves have geometry to move
+            // (normals & capillaries are analytical per pixel, and rim inset rings are already dense near walls)
             var verts = new List<Vector3>(k.v);
             var uvs = new List<Vector2>(k.uv);
             var idx = new List<int>(k.t);
-            Refine(verts, uvs, wallDir, idx, 0.08f, 60000);
+            Refine(verts, uvs, wallDir, idx, 0.13f, 20000);
             var m = new Mesh { name = "CeilingWaterSurface" };
             if (verts.Count > 65000) m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             m.SetVertices(verts);
@@ -370,7 +392,10 @@ namespace UpsideDownFishing
                     if (marks == 3)
                     {
                         int ab = Mid(a, b), bc = Mid(b, c), ca = Mid(c, a);
-                        outT.AddRange(new[] { a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca });
+                        outT.Add(a); outT.Add(ab); outT.Add(ca);
+                        outT.Add(ab); outT.Add(b); outT.Add(bc);
+                        outT.Add(ca); outT.Add(bc); outT.Add(c);
+                        outT.Add(ab); outT.Add(bc); outT.Add(ca);
                         continue;
                     }
                     // rotate (keeping winding) into a canonical pattern
@@ -384,12 +409,15 @@ namespace UpsideDownFishing
                     if (marks == 1)
                     {
                         int ab = Mid(a, b);
-                        outT.AddRange(new[] { a, ab, c, ab, b, c });
+                        outT.Add(a); outT.Add(ab); outT.Add(c);
+                        outT.Add(ab); outT.Add(b); outT.Add(c);
                     }
                     else
                     {
                         int ab = Mid(a, b), bc = Mid(b, c);
-                        outT.AddRange(new[] { ab, b, bc, a, ab, bc, a, bc, c });
+                        outT.Add(ab); outT.Add(b); outT.Add(bc);
+                        outT.Add(a); outT.Add(ab); outT.Add(bc);
+                        outT.Add(a); outT.Add(bc); outT.Add(c);
                     }
                 }
                 tris.Clear(); tris.AddRange(outT);
@@ -476,7 +504,7 @@ namespace UpsideDownFishing
                     }
                 }
             }
-            var mat = UDFAssets.New(UDFAssets.Underwater);
+            var mat = Track(UDFAssets.New(UDFAssets.Underwater));
             mat.SetFloat("_UseVertexColor", 1f);
             mat.SetFloat("_Cull", 0f);
             mat.SetFloat("_Sway", 0.16f);
@@ -484,7 +512,7 @@ namespace UpsideDownFishing
             mat.SetFloat("_Translucency", 0.7f);
             mat.SetFloat("_Smoothness", 0.45f);
             mat.SetFloat("_Caustics", 0.8f);
-            MeshKit.Spawn("Kelp", k.Build("Kelp"), mat, transform);
+            MeshKit.Spawn("Kelp", Track(k.Build("Kelp")), mat, transform);
         }
 
         void BuildMarineSnow(RoomModel room)
@@ -518,8 +546,13 @@ namespace UpsideDownFishing
                       new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, 0.2f), new GradientAlphaKey(1, 0.8f), new GradientAlphaKey(0, 1) });
             col.color = g;
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.sharedMaterial = UDFAssets.Glow_(Color.white, 1f);
-            go.AddComponent<BubbleClipper>().water = this;
+            r.sharedMaterial = Track(UDFAssets.Glow_(Color.white, 1f));
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            var clip = go.AddComponent<BubbleClipper>();
+            clip.water = this;
+            clip.checkInterval = 3;
+            clip.phaseOffset = 0;
             ps.Play();
         }
 
@@ -556,14 +589,19 @@ namespace UpsideDownFishing
             shape.scale = new Vector3(b.size.x, b.size.z, 0.01f);
             var noise = ps.noise; noise.enabled = true; noise.strength = 0.05f; noise.frequency = 0.6f;
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.sharedMaterial = UDFAssets.New(UDFAssets.Bubble);
+            r.sharedMaterial = UDFAssets.Base(UDFAssets.Bubble);
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
             main.startColor = Color.white;
             var fadeIn = ps.colorOverLifetime; fadeIn.enabled = true;          // emerge out of the deep blue
             var fg = new Gradient();
             fg.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
                        new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, 0.35f), new GradientAlphaKey(1, 1) });
             fadeIn.color = fg;
-            go.AddComponent<BubbleClipper>().water = this;
+            var clip = go.AddComponent<BubbleClipper>();
+            clip.water = this;
+            clip.checkInterval = 2;
+            clip.phaseOffset = 1;
             ps.Play();
         }
 
@@ -600,8 +638,15 @@ namespace UpsideDownFishing
             g.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
                       new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, 0.1f), new GradientAlphaKey(1, 0.9f), new GradientAlphaKey(0, 1) });
             col.color = g;
-            go.GetComponent<ParticleSystemRenderer>().sharedMaterial = UDFAssets.New(UDFAssets.Bubble);
-            var clip = go.AddComponent<BubbleClipper>(); clip.water = this; clip.mode = BubbleClipper.Mode.ReturnToSurface;
+            var r = go.GetComponent<ParticleSystemRenderer>();
+            r.sharedMaterial = UDFAssets.Base(UDFAssets.Bubble);
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            var clip = go.AddComponent<BubbleClipper>();
+            clip.water = this;
+            clip.mode = BubbleClipper.Mode.ReturnToSurface;
+            clip.checkInterval = 3;
+            clip.phaseOffset = 2;
             ps.Play();
         }
     }
@@ -616,27 +661,40 @@ namespace UpsideDownFishing
         public enum Mode { Underwater, ReturnToSurface }
         public CeilingWater water;
         public Mode mode = Mode.Underwater;
+        public int checkInterval = 1;
+        public int phaseOffset;
         ParticleSystem m_Ps;
         ParticleSystem.Particle[] m_Buf;
 
-        void Awake() { m_Ps = GetComponent<ParticleSystem>(); m_Buf = new ParticleSystem.Particle[Mathf.Max(256, m_Ps.main.maxParticles)]; }
+        void Awake() { m_Ps = GetComponent<ParticleSystem>(); m_Buf = new ParticleSystem.Particle[Mathf.Max(64, m_Ps.main.maxParticles)]; }
 
         void LateUpdate()
         {
+            if (checkInterval > 1 && ((Time.frameCount + phaseOffset) % checkInterval) != 0) return;
+            int alive = m_Ps.particleCount;
+            if (alive == 0) return;
             if (water == null) water = FindAnyObjectByType<CeilingWater>();
             if (water == null || water.Room == null) return;
-            if (m_Buf.Length < m_Ps.main.maxParticles) m_Buf = new ParticleSystem.Particle[m_Ps.main.maxParticles];
+            if (m_Buf.Length < alive) m_Buf = new ParticleSystem.Particle[Mathf.Max(alive, m_Ps.main.maxParticles)];
             int n = m_Ps.GetParticles(m_Buf);
             if (n == 0) return;
+            float surfaceY = water.SurfaceY;
+            bool underwater = mode == Mode.Underwater;
+            float yThresh = underwater ? surfaceY + 0.02f : surfaceY + 0.005f;
+            bool anyDead = false;
             for (int i = 0; i < n; i++)
             {
+                if (m_Buf[i].remainingLifetime <= 0f) continue;
                 var p = m_Buf[i].position;
-                bool dead = !water.IsInsideWaterXZ(p, 0.02f)
-                         || (mode == Mode.Underwater ? p.y <= water.SurfaceY + 0.02f
-                                                     : p.y >= water.SurfaceY + 0.005f && m_Buf[i].totalVelocity.y > 0);
-                if (dead) m_Buf[i].remainingLifetime = 0;
+                bool dead = (underwater ? p.y <= yThresh : p.y >= yThresh && m_Buf[i].totalVelocity.y > 0f)
+                         || !water.IsInsideWaterXZ(p, 0.02f);
+                if (dead)
+                {
+                    m_Buf[i].remainingLifetime = 0f;
+                    anyDead = true;
+                }
             }
-            m_Ps.SetParticles(m_Buf, n);
+            if (anyDead) m_Ps.SetParticles(m_Buf, n);
         }
     }
 }

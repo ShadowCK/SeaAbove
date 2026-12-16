@@ -37,10 +37,12 @@ namespace UpsideDownFishing
         public System.Action Tick;
         public System.Action<bool> GrabChanged;
 
+        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+
         Transform m_Arm, m_Knob;
         Material m_KnobMat;
         Color m_KnobColor;
-        float m_Angle, m_PrevHandAngle, m_TickAccum, m_RawRate;
+        float m_Angle, m_PrevHandAngle, m_TickAccum, m_RawRate, m_LastGlow = -1f;
         bool m_GripWas;
         Vector3 m_VisualLocalPos; Quaternion m_VisualLocalRot;
 
@@ -86,7 +88,7 @@ namespace UpsideDownFishing
                 var s = XRInput.Get(hand);
                 bool grip = s.tracked && (s.grip > 0.55f || s.trigger > 0.55f);
                 Vector3 handPos = handTransform != null ? handTransform.position : Vector3.zero;
-                HandNear = s.tracked && Vector3.Distance(handPos, m_Knob.position) < grabRadius;
+                HandNear = s.tracked && (handPos - m_Knob.position).sqrMagnitude < grabRadius * grabRadius;
                 if (!Grabbed && grip && !m_GripWas && HandNear && !blockGrab) SetGrabbed(true);
                 else if (Grabbed && !grip) SetGrabbed(false);
                 m_GripWas = grip;
@@ -127,7 +129,11 @@ namespace UpsideDownFishing
             if (m_KnobMat != null)
             {
                 float glow = Grabbed ? 0.35f : HandNear ? 0.5f + 0.5f * Mathf.Sin(Time.time * 8f) : 0f;
-                m_KnobMat.SetColor("_BaseColor", Color.Lerp(m_KnobColor, new Color(0.4f, 0.95f, 1f), glow * 0.7f));
+                if (!Mathf.Approximately(glow, m_LastGlow))
+                {
+                    m_LastGlow = glow;
+                    m_KnobMat.SetColor(BaseColorId, Color.Lerp(m_KnobColor, new Color(0.4f, 0.95f, 1f), glow * 0.7f));
+                }
             }
         }
 

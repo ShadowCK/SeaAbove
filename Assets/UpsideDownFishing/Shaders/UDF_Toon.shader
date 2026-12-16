@@ -47,11 +47,15 @@ Shader "UDF/Toon"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 float3 p = v.positionOS.xyz;
-                // wiggle grows toward the tail (negative z)
-                float tail = saturate((_HeadZ - p.z) * 4.0);
-                p.x += sin(_Time.y * _SwimSpeed + _SwimPhase - p.z * _SwimFreq) * _SwimAmp * tail;
+                if (_SwimAmp > 0.0)
+                {
+                    // wiggle grows toward the tail (negative z)
+                    float tail = saturate((_HeadZ - p.z) * 4.0);
+                    p.x += sin(_Time.y * _SwimSpeed + _SwimPhase - p.z * _SwimFreq) * _SwimAmp * tail;
+                }
                 // turning: the body curves into the turn and banks (both set per fish from its motion)
                 float behind = max(0.0, _HeadZ - p.z);
                 p.x += 0.5 * _Bend * behind * behind;
@@ -69,21 +73,23 @@ Shader "UDF/Toon"
 
             half4 frag (Varyings i) : SV_Target
             {
-                float3 n = normalize(i.normalWS);
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                half3 n = (half3)normalize(i.normalWS);
                 Light light = GetMainLight();
-                half ndl = dot(n, light.direction) * 0.5h + 0.5h;
+                half ndl = dot(n, (half3)light.direction) * 0.5h + 0.5h;
                 half ramp = smoothstep(0.5h - _RampSmooth, 0.5h + _RampSmooth, ndl);
                 half3 albedo = _BaseColor.rgb * i.color.rgb;
                 half3 col = lerp(albedo * _ShadeColor.rgb, albedo, ramp);
                 col += SampleSH(n) * albedo * 0.25h;
-                float3 v = normalize(GetWorldSpaceViewDir(i.positionWS));
-                half rim = pow(1.0h - saturate(dot(n, v)), _RimPower);
+                float3 camWS = GetCameraPositionWS();
+                half3 v = (half3)normalize(camWS - i.positionWS);
+                half rim = pow(max(1.0h - saturate(dot(n, v)), 1e-4h), _RimPower);
                 col += _RimColor.rgb * rim * 0.6h;
                 col = UDF_RoomTint(col, 0.85);   // glow (rarity emission) is not dimmed by the room
                 col += _Emission.rgb;
                 // things inside the sea (fish, lure) sink into the water colour with distance
-                col = UDF_ApplyWaterFog(col, i.positionWS);
-                return half4(col, 1);
+                col = UDF_ApplyWaterFog(col, i.positionWS, camWS);
+                return half4(col, 1.0h);
             }
             ENDHLSL
         }

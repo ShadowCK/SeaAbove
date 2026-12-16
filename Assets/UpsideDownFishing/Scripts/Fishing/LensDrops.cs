@@ -54,10 +54,16 @@ namespace UpsideDownFishing
             m_Renderer = gameObject.AddComponent<MeshRenderer>();
             m_Renderer.sharedMaterial = UDFAssets.New(UDFAssets.LensDrop);
             m_Renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            m_Renderer.receiveShadows = false;
             m_Renderer.enabled = false;
         }
 
-        void OnDestroy() { if (s_Instance == this) s_Instance = null; }
+        void OnDestroy()
+        {
+            if (s_Instance == this) s_Instance = null;
+            if (m_Mesh != null) Destroy(m_Mesh);
+            if (m_Renderer != null && m_Renderer.sharedMaterial != null) Destroy(m_Renderer.sharedMaterial);
+        }
 
         void Add(Vector2 bias)
         {
@@ -83,6 +89,11 @@ namespace UpsideDownFishing
 
         void LateUpdate()
         {
+            if (m_Drops.Count == 0)
+            {
+                if (m_Renderer.enabled) m_Renderer.enabled = false;
+                return;
+            }
             float dt = Time.unscaledDeltaTime;
             for (int i = m_Drops.Count - 1; i >= 0; i--)
             {
@@ -99,8 +110,9 @@ namespace UpsideDownFishing
                 if (d.age >= d.life) { m_Drops.RemoveAt(i); continue; }
                 m_Drops[i] = d;
             }
-            m_Renderer.enabled = m_Drops.Count > 0;
-            if (m_Renderer.enabled) Build();
+            bool active = m_Drops.Count > 0;
+            if (m_Renderer.enabled != active) m_Renderer.enabled = active;
+            if (active) Build();
         }
 
         void Build()

@@ -15,12 +15,17 @@ namespace UpsideDownFishing
     public class JumpFx : MonoBehaviour
     {
         const int MaxPoints = 36, ShaftSegs = 20;
+        static readonly int WetId = Shader.PropertyToID("_Wet");
+        static readonly int RimLightId = Shader.PropertyToID("_RimLight");
 
+        Camera m_Cam;
         FishAgent m_Fish;
         Material m_FishMat;
+        bool m_FishHasWet, m_FishHasRim;
         float m_BaseRim, m_Wet, m_WetTarget, m_Rim, m_RimTarget;
         bool m_Hero, m_Airborne;
         Vector3 m_Hole;
+        readonly List<Object> m_OwnedResources = new List<Object>();
 
         // ribbon
         readonly List<Vector3> m_Points = new List<Vector3>();
@@ -56,7 +61,11 @@ namespace UpsideDownFishing
             rib.AddComponent<MeshFilter>().sharedMesh = m_RibbonMesh;
             m_RibbonRenderer = rib.AddComponent<MeshRenderer>();
             var ribMat = UDFAssets.New(UDFAssets.WaterRibbon);
+            m_OwnedResources.Add(m_RibbonMesh);
+            m_OwnedResources.Add(ribMat);
             m_RibbonRenderer.sharedMaterial = ribMat;
+            m_RibbonRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            m_RibbonRenderer.receiveShadows = false;
             m_RibbonRenderer.enabled = false;
 
             var shaft = new GameObject("LightShaft");
@@ -65,7 +74,12 @@ namespace UpsideDownFishing
             m_ShaftMesh.MarkDynamic();
             shaft.AddComponent<MeshFilter>().sharedMesh = m_ShaftMesh;
             m_ShaftRenderer = shaft.AddComponent<MeshRenderer>();
-            m_ShaftRenderer.sharedMaterial = UDFAssets.Glow_(new Color(0.8f, 0.96f, 1f, 1f));
+            var shaftMat = UDFAssets.Glow_(new Color(0.8f, 0.96f, 1f, 1f));
+            m_OwnedResources.Add(m_ShaftMesh);
+            m_OwnedResources.Add(shaftMat);
+            m_ShaftRenderer.sharedMaterial = shaftMat;
+            m_ShaftRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            m_ShaftRenderer.receiveShadows = false;
             m_ShaftRenderer.enabled = false;
 
             m_Glints = MakeGlints();
@@ -74,15 +88,26 @@ namespace UpsideDownFishing
             m_HaloRenderer = MakeMeshObject("Halo", UDFAssets.Glow_(Color.white), out m_HaloMesh);
         }
 
+        void OnDestroy()
+        {
+            for (int i = 0; i < m_OwnedResources.Count; i++)
+                if (m_OwnedResources[i] != null) Destroy(m_OwnedResources[i]);
+            m_OwnedResources.Clear();
+        }
+
         MeshRenderer MakeMeshObject(string name, Material mat, out Mesh mesh)
         {
             var go = new GameObject(name);
             go.transform.SetParent(transform, false);
             mesh = new Mesh { name = name };
             mesh.MarkDynamic();
+            m_OwnedResources.Add(mesh);
+            m_OwnedResources.Add(mat);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var r = go.AddComponent<MeshRenderer>();
             r.sharedMaterial = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
             r.enabled = false;
             return r;
         }
@@ -107,7 +132,11 @@ namespace UpsideDownFishing
                       new[] { new GradientAlphaKey(1, 0), new GradientAlphaKey(1, 0.75f), new GradientAlphaKey(0, 1) });
             col.color = g;
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.sharedMaterial = UDFAssets.Glow_(new Color(0.88f, 0.98f, 1f), 0.6f);
+            var sprayMat = UDFAssets.Glow_(new Color(0.88f, 0.98f, 1f), 0.6f);
+            m_OwnedResources.Add(sprayMat);
+            r.sharedMaterial = sprayMat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
             r.renderMode = ParticleSystemRenderMode.Stretch;
             r.velocityScale = 0.04f; r.lengthScale = 1.4f;
             go.AddComponent<BubbleClipper>().mode = BubbleClipper.Mode.ReturnToSurface;
@@ -137,7 +166,10 @@ namespace UpsideDownFishing
             var r = go.GetComponent<ParticleSystemRenderer>();
             var mat = UDFAssets.Glow_(Color.white);
             mat.SetFloat("_Star", 1f);
+            m_OwnedResources.Add(mat);
             r.sharedMaterial = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
             ps.Play();
             return ps;
         }
@@ -154,7 +186,9 @@ namespace UpsideDownFishing
             m_Airborne = true;
             var mr = fish != null ? fish.GetComponent<MeshRenderer>() : null;
             m_FishMat = mr != null ? mr.material : null;
-            m_BaseRim = m_FishMat != null && m_FishMat.HasProperty("_RimLight") ? m_FishMat.GetFloat("_RimLight") : 0f;
+            m_FishHasWet = m_FishMat != null && m_FishMat.HasProperty(WetId);
+            m_FishHasRim = m_FishMat != null && m_FishMat.HasProperty(RimLightId);
+            m_BaseRim = m_FishHasRim ? m_FishMat.GetFloat(RimLightId) : 0f;
             m_Rim = m_BaseRim;
             m_WetTarget = 1f;
             m_RimTarget = hero ? 0.75f : 0.45f;
@@ -327,14 +361,23 @@ namespace UpsideDownFishing
         void SetFishProps(float wet, float rim)
         {
             if (m_FishMat == null) return;
-            if (m_FishMat.HasProperty("_Wet")) m_FishMat.SetFloat("_Wet", wet);
-            if (m_FishMat.HasProperty("_RimLight")) m_FishMat.SetFloat("_RimLight", rim);
+            if (m_FishHasWet) m_FishMat.SetFloat(WetId, wet);
+            if (m_FishHasRim) m_FishMat.SetFloat(RimLightId, rim);
         }
 
         // ------------------------------------------------------------------ per frame
 
         void LateUpdate()
         {
+            if (m_FishMat == null && !m_Airborne && m_RibbonAlpha <= 0.01f && m_Halo <= 0.01f && m_Rings.Count == 0 && m_ShaftAlpha <= 0.01f)
+            {
+                if (m_RibbonRenderer.enabled) m_RibbonRenderer.enabled = false;
+                if (m_HaloRenderer.enabled) m_HaloRenderer.enabled = false;
+                if (m_RingRenderer.enabled) m_RingRenderer.enabled = false;
+                if (m_ShaftRenderer.enabled) m_ShaftRenderer.enabled = false;
+                return;
+            }
+
             float dt = Time.deltaTime;
             // wet skin: soaked the instant it leaves the water, washed off quickly back in the sea
             if (m_FishMat != null)
@@ -345,32 +388,36 @@ namespace UpsideDownFishing
                 if (!m_Airborne && m_Wet <= 0f && Mathf.Approximately(m_Rim, m_BaseRim)) m_FishMat = null;
             }
 
-            var cam = Camera.main;
-            if (cam == null) return;
-            Vector3 eye = cam.transform.position;
+            if (m_Cam == null) m_Cam = Camera.main;
+            if (m_Cam == null) return;
+            Vector3 eye = m_Cam.transform.position;
 
             // ribbon: fades and thins once the fish is back in
             if (!m_Airborne) m_RibbonAlpha = Mathf.MoveTowards(m_RibbonAlpha, 0f, dt * 3.5f);
-            m_RibbonRenderer.enabled = m_RibbonAlpha > 0.01f && m_Points.Count > 1;
-            if (m_RibbonRenderer.enabled) BuildRibbon(eye);
+            bool showRib = m_RibbonAlpha > 0.01f && m_Points.Count > 1;
+            if (m_RibbonRenderer.enabled != showRib) m_RibbonRenderer.enabled = showRib;
+            if (showRib) BuildRibbon(eye);
 
             // halo behind the fish while time is slowed
             float haloTarget = m_Airborne && m_Fish != null ? SlowMo.Amount * (m_Hero ? 1f : 0.5f) : 0f;
             m_Halo = Mathf.MoveTowards(m_Halo, haloTarget, Time.unscaledDeltaTime * 4f);
-            m_HaloRenderer.enabled = m_Halo > 0.01f;
-            if (m_HaloRenderer.enabled) BuildHalo(eye);
+            bool showHalo = m_Halo > 0.01f;
+            if (m_HaloRenderer.enabled != showHalo) m_HaloRenderer.enabled = showHalo;
+            if (showHalo) BuildHalo(eye);
 
             for (int i = m_Rings.Count - 1; i >= 0; i--)
             {
                 var r = m_Rings[i]; r.t += dt; m_Rings[i] = r;
                 if (r.t >= r.life) m_Rings.RemoveAt(i);
             }
-            m_RingRenderer.enabled = m_Rings.Count > 0;
-            if (m_RingRenderer.enabled) BuildRings(eye);
+            bool showRings = m_Rings.Count > 0;
+            if (m_RingRenderer.enabled != showRings) m_RingRenderer.enabled = showRings;
+            if (showRings) BuildRings(eye);
 
             m_ShaftAlpha = Mathf.MoveTowards(m_ShaftAlpha, m_ShaftTarget, dt * (m_ShaftTarget > m_ShaftAlpha ? 5f : 2.5f));
-            m_ShaftRenderer.enabled = m_ShaftAlpha > 0.01f;
-            if (m_ShaftRenderer.enabled) BuildShaft(eye);
+            bool showShaft = m_ShaftAlpha > 0.01f;
+            if (m_ShaftRenderer.enabled != showShaft) m_ShaftRenderer.enabled = showShaft;
+            if (showShaft) BuildShaft(eye);
         }
 
         void BuildRibbon(Vector3 eye)

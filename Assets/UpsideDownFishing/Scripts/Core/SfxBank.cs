@@ -20,6 +20,7 @@ namespace UpsideDownFishing
         readonly List<float> m_BasePitch = new List<float>();
         readonly List<bool> m_IgnoreSlow = new List<bool>();
         int m_Next;
+        float m_LastSlow = -1f;
 
         void Awake()
         {
@@ -51,6 +52,7 @@ namespace UpsideDownFishing
                 m_Pool.Add(src);
                 var lp = go.AddComponent<AudioLowPassFilter>();
                 lp.cutoffFrequency = 22000f;
+                lp.enabled = false;
                 m_LowPass.Add(lp);
                 m_BasePitch.Add(1f);
                 m_IgnoreSlow.Add(false);
@@ -75,6 +77,8 @@ namespace UpsideDownFishing
         void Update()
         {
             float k = SlowMo.Amount;
+            if (Mathf.Approximately(k, m_LastSlow)) return;
+            m_LastSlow = k;
             for (int i = 0; i < m_Pool.Count; i++) ApplySlow(i, k);
         }
 
@@ -82,7 +86,10 @@ namespace UpsideDownFishing
         {
             if (m_IgnoreSlow[i]) k = 0f;
             m_Pool[i].pitch = m_BasePitch[i] * Mathf.Lerp(1f, 0.6f, k);
-            m_LowPass[i].cutoffFrequency = Mathf.Lerp(22000f, 1100f, k);
+            var lp = m_LowPass[i];
+            bool needFilter = k > 0.001f;
+            if (lp.enabled != needFilter) lp.enabled = needFilter;
+            if (needFilter) lp.cutoffFrequency = Mathf.Lerp(22000f, 1100f, k);
         }
 
         static float Noise() => Random.value * 2f - 1f;

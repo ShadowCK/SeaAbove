@@ -59,6 +59,8 @@ namespace UpsideDownFishing
         Transform m_TankCardRoot;
         TextMesh m_TankCard;
         float m_TankCardShow;
+        string m_TankCardSpeciesId;
+        int m_TankCardCount = -1;
 
         void Start()
         {
@@ -170,14 +172,15 @@ namespace UpsideDownFishing
             bool inView = tracked && Vector3.Angle(h.forward, pos - h.position) < (fresh || !m_BookUsed ? 45f : 30f);
             bool show = inView && !m_BookOpen && (carrier == null || carrier.Held == null);
             m_TagShow = Mathf.MoveTowards(m_TagShow, show ? 1f : 0f, dt * (show ? 5f : 6f));
-            m_TagRoot.gameObject.SetActive(m_TagShow > 0.01f);
-            if (!m_TagRoot.gameObject.activeSelf) return;
+            bool tagActive = m_TagShow > 0.01f;
+            if (m_TagRoot.gameObject.activeSelf != tagActive) m_TagRoot.gameObject.SetActive(tagActive);
+            if (!tagActive) return;
 
             m_TagRoot.position = pos;
             m_TagRoot.rotation = Quaternion.LookRotation(pos - h.position, Vector3.up);
             float s = Mathf.SmoothStep(0f, 1f, m_TagShow);
             m_TagRoot.localScale = Vector3.one * Mathf.Max(0.01f, s);
-            m_TagDot.gameObject.SetActive(fresh);
+            if (m_TagDot.gameObject.activeSelf != fresh) m_TagDot.gameObject.SetActive(fresh);
             if (fresh) m_TagDot.localScale = Vector3.one * (1f + 0.18f * Mathf.Sin(Time.time * 6f));
         }
 
@@ -196,6 +199,8 @@ namespace UpsideDownFishing
             var mr = go.GetComponent<MeshRenderer>();
             mr.sharedMaterial = m_Font.material;
             mr.sortingOrder = 10;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
             return tm;
         }
 
@@ -244,11 +249,11 @@ namespace UpsideDownFishing
             if (hint != m_HintSrc) { m_HintSrc = hint; m_Hint.text = Wrap(hint, 46); }
 
             // toasts
-            m_ToastTimer -= Time.deltaTime;
-            if (m_ToastTimer <= 0)
+            if (m_ToastTimer > 0f) m_ToastTimer -= Time.deltaTime;
+            if (m_ToastTimer <= 0f)
             {
-                m_Toast.text = "";
                 if (m_Toasts.Count > 0) { m_Toast.text = Wrap(m_Toasts.Dequeue(), 40); m_ToastTimer = 2.5f; }
+                else if (m_Toast.text.Length > 0) m_Toast.text = "";
             }
 
             // catch card pop
@@ -313,14 +318,20 @@ namespace UpsideDownFishing
             // name card after a longer look
             bool card = watching && m_TankFocusTime > 0.8f;
             m_TankCardShow = Mathf.MoveTowards(m_TankCardShow, card ? 1f : 0f, dt * (card ? 6f : 4f));
-            m_TankCardRoot.gameObject.SetActive(m_TankCardShow > 0.01f && m_TankFocus != null);
-            if (!m_TankCardRoot.gameObject.activeSelf) return;
+            bool cardActive = m_TankCardShow > 0.01f && m_TankFocus != null;
+            if (m_TankCardRoot.gameObject.activeSelf != cardActive) m_TankCardRoot.gameObject.SetActive(cardActive);
+            if (!cardActive) return;
 
             var f = m_TankFocus;
             var sp = f.Species;
             int n = collection.Data.Count(sp.id);
-            m_TankBadge.Set(sp.rarity);
-            SetText(m_TankCard, $"<size=80><b>{sp.displayName}</b></size>\n{Loc.T("Caught", "已钓到")} x{n}");
+            if (sp.id != m_TankCardSpeciesId || n != m_TankCardCount)
+            {
+                m_TankCardSpeciesId = sp.id;
+                m_TankCardCount = n;
+                m_TankBadge.Set(sp.rarity);
+                SetText(m_TankCard, $"<size=80><b>{sp.displayName}</b></size>\n{Loc.T("Caught", "已钓到")} x{n}");
+            }
             // just above the fish, pulled toward the viewer so it sits in front of the glass
             Vector3 fp = f.transform.position;
             Vector3 toEye = (h.position - fp).normalized;

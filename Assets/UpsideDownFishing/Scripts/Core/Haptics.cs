@@ -193,6 +193,7 @@ namespace UpsideDownFishing
         float m_MinHz = DefaultMinHz, m_MaxHz = DefaultMaxHz;
         int m_ApplyFailures, m_ProbeAttempts, m_FailureLogs;
         float m_ProbeTimer;
+        static readonly System.Comparison<XrHapticParametricTransientEXT> s_CompareTaps = (a, b) => a.time.CompareTo(b.time);
         readonly HashSet<PxrResult> m_LoggedErrors = new HashSet<PxrResult>();
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -379,7 +380,7 @@ namespace UpsideDownFishing
                     });
                 }
             }
-            c.taps.Sort((a, b) => a.time.CompareTo(b.time));
+            if (c.taps.Count > 1) c.taps.Sort(s_CompareTaps);
             for (int i = 1; i < c.taps.Count; i++)
                 if (c.taps[i].time <= c.taps[i - 1].time) { var tp = c.taps[i]; tp.time = c.taps[i - 1].time + 1000; c.taps[i] = tp; }
             while (c.taps.Count > 0 && c.taps[c.taps.Count - 1].time > durNs) c.taps.RemoveAt(c.taps.Count - 1);
@@ -486,7 +487,7 @@ namespace UpsideDownFishing
                 PXR_Input.SendHapticImpulse(type, amp, Mathf.RoundToInt(seconds * 1000f), Mathf.RoundToInt(Mathf.Clamp(hz, 50f, 500f)));
                 return;
             }
-            var device = InputDevices.GetDeviceAtXRNode(c.index == 0 ? XRNode.LeftHand : XRNode.RightHand);
+            var device = XRInput.GetDevice(c.index == 0 ? Hand.Left : Hand.Right);
             if (!device.isValid) return;
             if (amp <= 0f) device.StopHaptics();
             else if (device.TryGetHapticCapabilities(out var caps) && caps.supportsImpulse) device.SendHapticImpulse(0, amp, seconds);
