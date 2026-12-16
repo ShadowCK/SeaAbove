@@ -12,8 +12,8 @@ namespace UpsideDownFishing.EditorTools
     public static class UDFBuild
     {
         public const string ApkPath = "Builds/Android/SeaAbove.apk";
-        public const string BundleVersion = "0.4.0";
-        public const int BundleVersionCode = 4;
+        public const string BundleVersion = "0.4.1";
+        public const int BundleVersionCode = 5;
 
         [MenuItem("UpsideDownFishing/Build Android APK (Development)", priority = 20)]
         public static void BuildDevelopmentMenu() => Build(true);
