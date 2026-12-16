@@ -122,27 +122,48 @@ namespace UpsideDownFishing
             m_LightShaft = MeshKit.Spawn("SeaLightShaft", Track(mesh.Build("SeaLightShaft")), m_LightShaftMat, transform).transform;
             m_LightShaft.position = new Vector3(origin.x, room.floorY + 0.015f, origin.y);
 
-            // Restrict the moving caustics to the footprint of the shafts.
+            // The footprint spreads in the direction of the incoming light.
             var spot = new MeshKit();
+            Vector3 spread = foot.sqrMagnitude > 0.01f ? foot.normalized : along;
+            Vector3 spreadSide = Vector3.Cross(Vector3.up, spread);
             Vector3 spotCenter = foot + across * 0.035f;
-            Vector3 x = across * 0.38f;
-            Vector3 z = along * 0.40f;
-            spot.Add(spotCenter - x - z, Color.white, null, new Vector2(-1f, -1f));
-            spot.Add(spotCenter + x - z, Color.white, null, new Vector2(1f, -1f));
-            spot.Add(spotCenter + x + z, Color.white, null, new Vector2(1f, 1f));
-            spot.Add(spotCenter - x + z, Color.white, null, new Vector2(-1f, 1f));
-            spot.Tri(0, 1, 2);
-            spot.Tri(0, 2, 3);
+            AddFloorSpot(spot, room, origin, spotCenter, spreadSide * 0.52f, spread * 0.60f, 1f);
+            AddFloorSpot(spot, room, origin, spotCenter + spread * 0.56f - spreadSide * 0.29f,
+                spreadSide * 0.30f, spread * 0.39f, 0.48f);
+            AddFloorSpot(spot, room, origin, spotCenter + spread * 0.42f + spreadSide * 0.43f,
+                spreadSide * 0.27f, spread * 0.34f, 0.36f);
+            AddFloorSpot(spot, room, origin, spotCenter + spread * 0.93f + spreadSide * 0.12f,
+                spreadSide * 0.22f, spread * 0.31f, 0.24f);
             var spotMat = Track(UDFAssets.New(UDFAssets.WallCaustics));
             spotMat.EnableKeyword("_FLOOR_SPOT");
             spotMat.SetColor("_Color", new Color(0.65f, 0.92f, 1f));
             spotMat.SetFloat("_Intensity", 0.18f);
             spotMat.SetFloat("_Glow", 0.05f);
-            spotMat.SetFloat("_Scale", 2.2f);
+            spotMat.SetFloat("_Scale", 4.6f);
             MeshKit.Spawn("SeaLightFootprint", Track(spot.Build("SeaLightFootprint")), spotMat, m_LightShaft);
 
             m_SurfaceMat.SetVector(LightShaftOriginId, new Vector4(origin.x, origin.y, 11f, showLightShaft ? 1f : 0f));
             UpdateLightShaft();
+        }
+
+        static void AddFloorSpot(MeshKit mesh, RoomModel room, Vector2 origin, Vector3 center, Vector3 x, Vector3 z, float strength)
+        {
+            var point = origin + new Vector2(center.x, center.z);
+            if (!room.Contains(point)) return;
+            // Fit the visible ellipse inside the room even when the light lands near a wall.
+            float clearance = Geometry.DistanceToPolygonEdge(point, room.ceilingPolygon);
+            if (clearance < 0.12f) return;
+            float fit = Mathf.Min(1f, (clearance - 0.015f) / Mathf.Max(x.magnitude, z.magnitude));
+            x *= fit;
+            z *= fit;
+
+            var color = new Color(1f, 1f, 1f, strength);
+            int first = mesh.Add(center - x - z, color, null, new Vector2(-1f, -1f));
+            mesh.Add(center + x - z, color, null, new Vector2(1f, -1f));
+            mesh.Add(center + x + z, color, null, new Vector2(1f, 1f));
+            mesh.Add(center - x + z, color, null, new Vector2(-1f, 1f));
+            mesh.Tri(first, first + 1, first + 2);
+            mesh.Tri(first, first + 2, first + 3);
         }
 
         static void AddShaftRibbon(MeshKit mesh, Vector3 foot, Vector3 top, Vector3 across, float floorRadius, float strength)

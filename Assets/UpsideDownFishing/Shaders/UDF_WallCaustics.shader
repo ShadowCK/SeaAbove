@@ -40,9 +40,10 @@ Shader "UDF/WallCaustics"
             struct Attributes
             {
                 float4 positionOS : POSITION;
-                #if defined(_SEA_SHAFT)
+                #if defined(_SEA_SHAFT) || defined(_FLOOR_SPOT)
                     half4 color : COLOR;
-                #else
+                #endif
+                #if !defined(_SEA_SHAFT)
                     float2 uv : TEXCOORD0;
                 #endif
                 UNITY_VERTEX_INPUT_INSTANCE_ID
@@ -54,6 +55,10 @@ Shader "UDF/WallCaustics"
                     half weight : TEXCOORD0;
                 #else
                     float2 uv : TEXCOORD0;
+                #endif
+                #if defined(_FLOOR_SPOT)
+                    float2 floorXZ : TEXCOORD1;
+                    half spotStrength : TEXCOORD2;
                 #endif
                 UNITY_VERTEX_OUTPUT_STEREO
             };
@@ -70,6 +75,10 @@ Shader "UDF/WallCaustics"
                 #else
                     o.uv = v.uv;
                 #endif
+                #if defined(_FLOOR_SPOT)
+                    o.floorXZ = TransformObjectToWorld(v.positionOS.xyz).xz;
+                    o.spotStrength = v.color.a;
+                #endif
                 return o;
             }
 
@@ -81,8 +90,8 @@ Shader "UDF/WallCaustics"
                     return half4(_Color.rgb * light, saturate(light * (half)_AlphaWrite));
                 #elif defined(_FLOOR_SPOT)
                     half weight = 1.0h - smoothstep(0.05h, 1.0h, (half)dot(i.uv, i.uv));
-                    half pattern = saturate(UDF_Caustics(float3(i.uv.x, 0.0, i.uv.y), _Scale));
-                    half light = weight * (_Glow + pattern * _Intensity) * _UDF_WaterOn;
+                    half pattern = saturate(UDF_Caustics(float3(i.floorXZ.x, 0.0, i.floorXZ.y), _Scale));
+                    half light = weight * i.spotStrength * (_Glow + pattern * _Intensity) * _UDF_WaterOn;
                     return half4(_Color.rgb * light, saturate(light * (half)_AlphaWrite));
                 #else
                 float t = _Time.y;
