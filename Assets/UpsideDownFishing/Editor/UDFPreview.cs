@@ -41,17 +41,11 @@ namespace UpsideDownFishing.EditorTools
                     tag.localScale = Vector3.one * 2f;   // 2x so it reads at the card's scale
                     tag.position = new Vector3(0f, 0.2f, 0f);
 
-                    // the catch card as GameHUD.ShowCatchCard builds it
-                    var card = new GameObject("Card").transform; card.SetParent(root, false); card.position = new Vector3(0f, -0.07f, 0f);
-                    var bg = new MeshKit(); bg.Box(Vector3.zero, new Vector3(0.42f, 0.32f, 0.004f), new Color(0.08f, 0.15f, 0.35f, 0.85f));
-                    MeshKit.Spawn("CardBg", bg.Build("CardBg"), UDFAssets.Glow_(Color.white), card).transform.localPosition = new Vector3(0, 0, 0.004f);
-                    var tm = new GameObject("Text").AddComponent<TextMesh>(); tm.transform.SetParent(card, false);
-                    tm.font = Loc.Font; tm.fontSize = 64; tm.characterSize = 0.0055f; tm.anchor = TextAnchor.MiddleCenter; tm.alignment = TextAlignment.Center; tm.richText = true;
-                    tm.GetComponent<MeshRenderer>().sharedMaterial = tm.font.material; tm.GetComponent<MeshRenderer>().sortingOrder = 10;
-                    var sp = FishSpecies.Get("moon_koi");
-                    tm.text = $"{Loc.T("<color=#FFD54A>NEW!</color>\n", "<color=#FFD54A>新发现！</color>\n")}<size=90>{sp.displayName}</size>\n" +
-                              $"<color=#FFE08A>{Loc.T($"+{sp.coins} coins", $"+{sp.coins} 金币")}</color>\n<size=40>{Loc.Wrap(sp.description, Loc.IsChinese ? 36 : 34)}</size>" +
-                              $"\n<size=40><color=#9FD3FF>{Loc.Wrap(Loc.T("New in your Fish Log! Press left Y", "已记入图鉴！按左手 Y 键查看"), Loc.IsChinese ? 36 : 34)}</color></size>";
+                    typeof(GameHUD).GetMethod("BuildCatchCard", flags).Invoke(hud, null);
+                    var card = (Transform)typeof(GameHUD).GetField("m_CardRoot", flags).GetValue(hud);
+                    card.gameObject.SetActive(true);
+                    typeof(GameHUD).GetMethod("SetCatchCardContent", flags).Invoke(hud, new object[] { FishSpecies.Get("moon_koi"), true });
+                    card.position = new Vector3(0f, -0.07f, 0f);
                     Shoot(0.3f, new Vector3(0f, 0.03f, -1f), 1000, 1000, lang == Language.English ? "Logs/hudtag_en.png" : "Logs/hudtag_zh.png");
                     Object.DestroyImmediate(root.gameObject);
                 }

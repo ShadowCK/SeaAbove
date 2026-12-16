@@ -22,8 +22,6 @@ Shader "UDF/Underwater"
         _SwimSpeed ("Swim Speed", Float) = 8
         _SwimPhase ("Swim Phase", Float) = 0
         _HeadZ ("Head Z (no wiggle in front)", Float) = 0.05
-        _Bend ("Body Bend (curvature 1/m, + = toward +X)", Float) = 0
-        _Roll ("Body Roll (radians, around +Z)", Float) = 0
         _Wet ("Wet / out of the water (leaping fish)", Range(0,1)) = 0
         _TankLit ("Aquarium Lighting (0 sea, 1 lamp above, 2 upside-down tank lit from below)", Range(0,2)) = 0
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 2
@@ -53,7 +51,7 @@ Shader "UDF/Underwater"
                 float _Sway, _SwayFreq, _Cull;
                 half4 _Emission;
                 half _RimLight, _TankLit, _Wet;
-                float _SwimAmp, _SwimFreq, _SwimSpeed, _SwimPhase, _HeadZ, _Bend, _Roll;
+                float _SwimAmp, _SwimFreq, _SwimSpeed, _SwimPhase, _HeadZ;
             CBUFFER_END
 
             struct Attributes
@@ -90,18 +88,6 @@ Shader "UDF/Underwater"
                     float tail = saturate((_HeadZ - p.z) * 4.0);
                     p.x += sin(_Time.y * _SwimSpeed + _SwimPhase - p.z * _SwimFreq) * _SwimAmp * tail;
                 }
-                // turning: the body curves into the turn and banks (both set per fish from its motion)
-                float3 nOS = v.normalOS;
-                float3 tOS = v.tangentOS.xyz;
-                if (_Bend != 0 || _Roll != 0)
-                {
-                    float behind = max(0.0, _HeadZ - p.z);
-                    p.x += 0.5 * _Bend * behind * behind;
-                    float cr = cos(_Roll), sr = sin(_Roll);
-                    p.xy = float2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
-                    nOS.xy = float2(nOS.x * cr - nOS.y * sr, nOS.x * sr + nOS.y * cr);
-                    tOS.xy = float2(tOS.x * cr - tOS.y * sr, tOS.x * sr + tOS.y * cr);
-                }
                 float3 ws = TransformObjectToWorld(p);
                 if (_Sway > 0)
                 {
@@ -115,8 +101,8 @@ Shader "UDF/Underwater"
                 o.positionWS = ws;
                 o.positionCS = TransformWorldToHClip(ws);
                 o.uv = TRANSFORM_TEX(v.uv, _BaseMap);
-                o.normalWS = TransformObjectToWorldNormal(nOS);
-                o.tangentWS = float4(TransformObjectToWorldDir(tOS), v.tangentOS.w * GetOddNegativeScale());
+                o.normalWS = TransformObjectToWorldNormal(v.normalOS);
+                o.tangentWS = float4(TransformObjectToWorldDir(v.tangentOS.xyz), v.tangentOS.w * GetOddNegativeScale());
                 o.color = v.color;
                 o.positionOS = v.positionOS.xyz;
                 return o;
@@ -196,7 +182,6 @@ Shader "UDF/Underwater"
                     col += _RimLight * (rimBase * rimBase * rimBase) * half3(0.8h, 0.95h, 1.0h);
                 }
                 UNITY_BRANCH if (_Wet > 0.001h) col = WetSkin(col, albedo, n, V, i.positionOS);
-                col = UDF_RoomTint(col, 0.85h);   // glow (rarity emission) is not dimmed by the room
                 col += _Emission.rgb;
                 col = UDF_ApplyWaterFog(col, i.positionWS, camWS);
                 return half4(col, 1.0h);

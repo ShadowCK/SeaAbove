@@ -27,11 +27,36 @@ namespace UpsideDownFishing
         public Status CurrentStatus { get; private set; }
         public RoomModel Room { get; private set; }
         public event Action<RoomModel> RoomReady;
+
+        /// <summary>What the player should be asked about the room (see <see cref="PromptNeeded"/>).</summary>
+        public enum RoomPrompt
+        {
+            /// <summary>No room is stored: explain, then launch the system room scan (<see cref="BeginRoomScan"/>).</summary>
+            ScanNeeded,
+            /// <summary>No usable room (scan cancelled / failed / incomplete): a simulated room is running;
+            /// offer a scan (<see cref="BeginRoomScan"/>) or keep it (<see cref="KeepSimulatedRoom"/>).</summary>
+            ScanFailed,
+        }
+        /// <summary>Raised when the player has to decide about the room. Without a listener a needed scan starts directly.</summary>
+        public event Action<RoomPrompt> PromptNeeded;
+        /// <summary>True while a simulated room stands in for the real one on the device.</summary>
+        public bool UsingSimulatedRoom => Room != null && !Room.fromSceneCapture;
+
+        // the player chose the simulated room before: next time don't launch the system scan by itself, ask first
+        const string PreferSimulatedKey = "udf.room.preferSimulated";
+        static bool PreferSimulated
+        {
+            get { try { return PlayerPrefs.GetInt(PreferSimulatedKey, 0) == 1; } catch { return false; } }
+            set { try { PlayerPrefs.SetInt(PreferSimulatedKey, value ? 1 : 0); PlayerPrefs.Save(); } catch { } }
+        }
         /// <summary>Status line for the HUD, in the current language (the language can be picked after it was set).</summary>
         public string StatusMessage => Loc.T(m_StatusEn, m_StatusZh);
         string m_StatusEn = "", m_StatusZh;
 
-        bool m_RoomScanRequested;
+        bool m_RoomScanRequested;   // reload the scene data when it changes (a scan was asked for)
+        bool m_AskedForScan;        // the "scan your room" notice is up, waiting for the player
+        bool m_ScanRunning;         // the system room scan is open
+        bool m_ScanDone;            // the system room scan reported success: the next load must find a room
 
         IEnumerator Start()
         {
@@ -42,14 +67,35 @@ namespace UpsideDownFishing
                 PXR_Manager.EnableVideoSeeThrough = true;
                 StartSceneCapture();
                 float t = 0;
-                while (CurrentStatus != Status.Ready && t < queryTimeout) { t += Time.deltaTime; yield return null; }
+                // (while the spatial-data permission dialog is up, keep waiting: the player may take a while to answer)
+                while (CurrentStatus != Status.Ready && (t < queryTimeout || m_WaitingForPermission) && t < PermissionWait + queryTimeout)
+                { t += Time.deltaTime; yield return null; }
                 if (CurrentStatus == Status.Ready) yield break;
                 if (CurrentStatus == Status.WaitingForRoomScan) yield break; // resumes when the scan finishes
                 Debug.LogWarning("[UDF] Scene capture timed out, using a simulated room.");
+                yield return new WaitForSeconds(0.2f);
+                FallBackToSimulated();
+                yield break;
             }
 #endif
             yield return new WaitForSeconds(0.2f);
             UseSimulatedRoom();
+        }
+
+        /// <summary>Device only: run a simulated room and ask the player whether to scan instead.</summary>
+        void FallBackToSimulated()
+        {
+            if (!UsingSimulatedRoom) UseSimulatedRoom();
+            CurrentStatus = Status.Ready;
+            PromptNeeded?.Invoke(RoomPrompt.ScanFailed);
+        }
+
+        /// <summary>The player chose to keep playing in the simulated room.</summary>
+        public void KeepSimulatedRoom()
+        {
+            m_AskedForScan = false;
+            PreferSimulated = true;
+            if (Room == null) UseSimulatedRoom();
         }
 
         void UseSimulatedRoom()
@@ -70,6 +116,7 @@ namespace UpsideDownFishing
             if (Room != null && SameRoom(Room, room)) { CurrentStatus = Status.Ready; return; }
             Room = room;
             CurrentStatus = Status.Ready;
+            if (room.fromSceneCapture && PreferSimulated) PreferSimulated = false;   // a real room again: ask normally next time
             m_StatusEn = msg; m_StatusZh = null;
             Debug.Log($"[UDF] Room ready: {msg}, ceiling={room.ceilingY:F2} floor={room.floorY:F2} area={room.Area:F1}m², obstacles={room.obstacles.Count}");
             RoomReady?.Invoke(room);
@@ -102,14 +149,58 @@ namespace UpsideDownFishing
         {
             CurrentStatus = Status.Querying;
             m_StatusEn = "Reading your room..."; m_StatusZh = "正在读取你的房间……";
-            var r = await PXR_MixedReality.StartSenseDataProvider(PxrSenseDataProviderType.SceneCapture);
-            if (r != PxrResult.SUCCESS)
+            if (!await EnsureSceneProvider())
             {
-                Debug.LogWarning("[UDF] SceneCapture provider failed: " + r);
-                CurrentStatus = Status.Idle;
+                if (this != null) CurrentStatus = Status.Idle;
                 return;
             }
+            if (this == null) return;
             LoadSceneData();
+        }
+
+        const string SpatialDataPermission = "com.picovr.permission.SPATIAL_DATA";
+        const float PermissionWait = 45f;
+        bool m_WaitingForPermission;
+
+        /// <summary>
+        /// Makes sure the scene-capture provider runs. Its start asks for the spatial-data permission, and the SDK
+        /// can report "denied" the moment the system dialog opens (before the player answers), so wait for the
+        /// real answer and start again once it is granted. Without a running provider the room scan fails at once
+        /// (ERROR_VALIDATION_FAILURE).
+        /// </summary>
+        async System.Threading.Tasks.Task<bool> EnsureSceneProvider()
+        {
+            if (PXR_MixedReality.GetSenseDataProviderState(PxrSenseDataProviderType.SceneCapture, out var state) == PxrResult.SUCCESS
+                && state == PxrSenseDataProviderState.Running)
+                return true;
+            var r = await PXR_MixedReality.StartSenseDataProvider(PxrSenseDataProviderType.SceneCapture);
+            if (r == PxrResult.SUCCESS) return true;
+            Debug.LogWarning("[UDF] SceneCapture provider failed: " + r);
+            if (r != PxrResult.ERROR_PERMISSION_INSUFFICIENT || this == null) return false;
+#if UNITY_ANDROID
+            m_WaitingForPermission = true;
+            try
+            {
+                float waited = 0f;
+                while (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(SpatialDataPermission) && waited < PermissionWait)
+                {
+                    await System.Threading.Tasks.Task.Delay(500);
+                    if (this == null) return false;
+                    waited += 0.5f;
+                }
+            }
+            finally { m_WaitingForPermission = false; }
+            if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(SpatialDataPermission))
+            {
+                Debug.LogWarning("[UDF] Spatial data permission not granted.");
+                return false;
+            }
+            r = await PXR_MixedReality.StartSenseDataProvider(PxrSenseDataProviderType.SceneCapture);
+            Debug.Log("[UDF] SceneCapture provider after permission: " + r);
+            return r == PxrResult.SUCCESS;
+#else
+            return false;
+#endif
         }
 
         async void LoadSceneData()
@@ -128,15 +219,22 @@ namespace UpsideDownFishing
 
             if (result.anchorHandleList.Count == 0)
             {
-                if (m_RoomScanRequested) return;
-                // No room has been scanned yet: launch the system room-capture flow.
-                m_RoomScanRequested = true;
+                if (m_AskedForScan || m_ScanRunning) return;
+                if (m_ScanDone)
+                {
+                    // the scan finished but stored nothing usable
+                    m_ScanDone = false;
+                    m_RoomScanRequested = false;
+                    FallBackToSimulated();
+                    return;
+                }
+                if (CurrentStatus == Status.Ready) return;   // already running (simulated): the player was asked
+                // No room has been scanned yet: explain first (the window), then launch the system room scan.
                 CurrentStatus = Status.WaitingForRoomScan;
                 m_StatusEn = "Please scan your room first"; m_StatusZh = "请先扫描你的房间";
-                var scan = await PXR_MixedReality.StartSceneCaptureAsync();
-                if (this == null) return;
-                if (scan == PxrResult.SUCCESS) LoadSceneData();
-                else UseSimulatedRoom();
+                if (PreferSimulated) FallBackToSimulated();
+                else if (PromptNeeded != null) { m_AskedForScan = true; PromptNeeded(RoomPrompt.ScanNeeded); }
+                else BeginRoomScan();
                 return;
             }
 
@@ -203,7 +301,9 @@ namespace UpsideDownFishing
             if (room.ceilingPolygon.Count < 3)
             {
                 Debug.LogWarning("[UDF] No ceiling/floor polygon in scene data, using simulated room.");
-                UseSimulatedRoom();
+                m_RoomScanRequested = false;
+                m_ScanDone = false;
+                FallBackToSimulated();
                 return;
             }
 
@@ -211,6 +311,7 @@ namespace UpsideDownFishing
             room.ceilingY = ceilingCount > 0 ? ceilingSum / ceilingCount : room.floorY + 2.6f;
             if (room.Height < 1.8f || room.Height > 6f) room.ceilingY = room.floorY + 2.6f; // sanity
             m_RoomScanRequested = false;
+            m_ScanDone = false;
             Publish(room, hasCeiling ? "Ceiling detected" : "Using floor outline");
         }
 
@@ -238,22 +339,62 @@ namespace UpsideDownFishing
         Quaternion ToWorld(Quaternion q) => trackingSpace != null ? trackingSpace.rotation * q : q;
 
         /// <summary>Re-run detection (e.g. after the user rescans the room).</summary>
-        public void Rescan()
+        public void Rescan() => BeginRoomScan();
+
+        /// <summary>Launch the system room scan; on success the new room is loaded, otherwise the player is asked again.</summary>
+        public void BeginRoomScan()
         {
 #if ENABLE_PICO_XR_SDK && !UNITY_EDITOR
+            if (m_ScanRunning) return;
+            m_AskedForScan = false;
             m_RoomScanRequested = true;
-            CurrentStatus = Status.WaitingForRoomScan;
-            RescanAsync();
+            m_ScanRunning = true;
+            if (CurrentStatus != Status.Ready) CurrentStatus = Status.WaitingForRoomScan;
+            m_StatusEn = "Scanning your room..."; m_StatusZh = "正在扫描你的房间……";
+            RoomScanAsync();
 #else
             UseSimulatedRoom();
 #endif
         }
 
 #if ENABLE_PICO_XR_SDK
-        async void RescanAsync()
+        async void RoomScanAsync()
         {
-            var scan = await PXR_MixedReality.StartSceneCaptureAsync();
-            if (this != null && scan == PxrResult.SUCCESS) LoadSceneData();
+            // the provider must run first (it may never have started, e.g. the permission came late)
+            bool wasRunning = PXR_MixedReality.GetSenseDataProviderState(PxrSenseDataProviderType.SceneCapture, out var state) == PxrResult.SUCCESS
+                              && state == PxrSenseDataProviderState.Running;
+            if (!wasRunning)
+            {
+                bool ok = await EnsureSceneProvider();
+                if (this == null) return;
+                if (!ok)
+                {
+                    m_ScanRunning = false;
+                    m_RoomScanRequested = false;
+                    if (Room == null || UsingSimulatedRoom) FallBackToSimulated();
+                    return;
+                }
+                // a room may already be stored: use it instead of making the player scan again
+                var stored = await PXR_MixedReality.QuerySceneAnchorAsync((PxrSemanticLabel[])null);
+                if (this == null) return;
+                if (stored.result == PxrResult.SUCCESS && stored.anchorHandleList.Count > 0)
+                {
+                    m_ScanRunning = false;
+                    m_ScanDone = true;
+                    LoadSceneData();
+                    return;
+                }
+            }
+            PxrResult scan;
+            try { scan = await PXR_MixedReality.StartSceneCaptureAsync(); }
+            finally { m_ScanRunning = false; }
+            if (this == null) return;
+            if (scan == PxrResult.SUCCESS) { m_ScanDone = true; LoadSceneData(); return; }
+            Debug.LogWarning("[UDF] Room scan not completed: " + scan);
+            m_RoomScanRequested = false;
+            // keep a real room the player already has; only ask when there is none
+            if (Room == null || UsingSimulatedRoom) FallBackToSimulated();
+            else CurrentStatus = Status.Ready;
         }
 #endif
     }

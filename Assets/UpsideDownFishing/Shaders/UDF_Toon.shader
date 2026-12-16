@@ -15,8 +15,6 @@ Shader "UDF/Toon"
         _SwimSpeed ("Swim Speed", Float) = 8
         _SwimPhase ("Swim Phase", Float) = 0
         _HeadZ ("Head Z (no wiggle in front)", Float) = 0.05
-        _Bend ("Body Bend (curvature 1/m, + = toward +X)", Float) = 0
-        _Roll ("Body Roll (radians, around +Z)", Float) = 0
     }
     SubShader
     {
@@ -37,7 +35,7 @@ Shader "UDF/Toon"
             CBUFFER_START(UnityPerMaterial)
                 half4 _BaseColor, _ShadeColor, _RimColor, _Emission;
                 half _RimPower, _RampSmooth;
-                float _SwimAmp, _SwimFreq, _SwimSpeed, _SwimPhase, _HeadZ, _Bend, _Roll;
+                float _SwimAmp, _SwimFreq, _SwimSpeed, _SwimPhase, _HeadZ;
             CBUFFER_END
 
             struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; half4 color : COLOR; UNITY_VERTEX_INPUT_INSTANCE_ID };
@@ -56,17 +54,10 @@ Shader "UDF/Toon"
                     float tail = saturate((_HeadZ - p.z) * 4.0);
                     p.x += sin(_Time.y * _SwimSpeed + _SwimPhase - p.z * _SwimFreq) * _SwimAmp * tail;
                 }
-                // turning: the body curves into the turn and banks (both set per fish from its motion)
-                float behind = max(0.0, _HeadZ - p.z);
-                p.x += 0.5 * _Bend * behind * behind;
-                float cr = cos(_Roll), sr = sin(_Roll);
-                p.xy = float2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
-                float3 nOS = v.normalOS;
-                nOS.xy = float2(nOS.x * cr - nOS.y * sr, nOS.x * sr + nOS.y * cr);
                 VertexPositionInputs pos = GetVertexPositionInputs(p);
                 o.positionCS = pos.positionCS;
                 o.positionWS = pos.positionWS;
-                o.normalWS = TransformObjectToWorldNormal(nOS);
+                o.normalWS = TransformObjectToWorldNormal(v.normalOS);
                 o.color = v.color;
                 return o;
             }
@@ -85,7 +76,6 @@ Shader "UDF/Toon"
                 half3 v = (half3)normalize(camWS - i.positionWS);
                 half rim = pow(max(1.0h - saturate(dot(n, v)), 1e-4h), _RimPower);
                 col += _RimColor.rgb * rim * 0.6h;
-                col = UDF_RoomTint(col, 0.85);   // glow (rarity emission) is not dimmed by the room
                 col += _Emission.rgb;
                 // things inside the sea (fish, lure) sink into the water colour with distance
                 col = UDF_ApplyWaterFog(col, i.positionWS, camWS);

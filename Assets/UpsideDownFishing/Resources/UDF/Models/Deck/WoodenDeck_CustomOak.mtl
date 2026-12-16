@@ -1,0 +1,6 @@
+newmtl CustomOak
+Kd 1 1 1
+Ks 0 0 0
+d 1
+illum 2
+map_Kd WoodenDeck_BaseColor.png

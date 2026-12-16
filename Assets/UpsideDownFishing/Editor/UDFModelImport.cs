@@ -191,14 +191,14 @@ namespace UpsideDownFishing.EditorTools
             string log = ImportFolder(AquariumDir, true, 2048);
             var lit = Shader.Find("Universal Render Pipeline/Lit");
             // stand (wood) and vines (leaves) live in the room: URP Lit like the rod
-            void ToLit(string name, float smoothness, bool twoSided)
+            void ToLit(string name, Color tint, float smoothness, bool twoSided)
             {
                 var mat = AssetDatabase.LoadAssetAtPath<Material>($"{AquariumDir}/{name}.mat");
                 if (mat == null || lit == null) return;
                 var albedo = mat.GetTexture("_BaseMap");
                 var normal = mat.GetTexture("_BumpMap");
                 mat.shader = lit;
-                mat.SetColor("_BaseColor", Color.white);
+                mat.SetColor("_BaseColor", tint);
                 mat.SetTexture("_BaseMap", albedo);
                 if (normal) { mat.SetTexture("_BumpMap", normal); mat.EnableKeyword("_NORMALMAP"); }
                 mat.SetFloat("_Smoothness", smoothness);
@@ -207,8 +207,8 @@ namespace UpsideDownFishing.EditorTools
                 mat.doubleSidedGI = twoSided;
                 EditorUtility.SetDirty(mat);
             }
-            ToLit("AquariumLeg", 0.5f, false);
-            ToLit("AquariumPlant", 0.35f, true);
+            ToLit("AquariumLeg", new Color(0.58f, 0.53f, 0.49f), 0.3f, false);
+            ToLit("AquariumPlant", new Color(0.48f, 0.58f, 0.65f), 0.25f, true);
             AssetDatabase.SaveAssets();
             var decor = AssetDatabase.LoadAssetAtPath<Material>(AquariumDir + "/AquariumDecor.mat");
             if (decor != null) { decor.SetFloat("_Caustics", 1.2f); decor.SetFloat("_Smoothness", 0.3f); EditorUtility.SetDirty(decor); AssetDatabase.SaveAssets(); }

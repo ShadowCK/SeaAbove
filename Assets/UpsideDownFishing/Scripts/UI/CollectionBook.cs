@@ -4,7 +4,7 @@ using UnityEngine;
 namespace UpsideDownFishing
 {
     /// <summary>
-    /// The fish log on the left wrist (toggled with Y by <see cref="GameHUD"/>): a navy + gold panel with
+    /// The fish log on the left wrist (toggled with Y by <see cref="GameHUD"/>): a sticker panel with
     ///  * a header: title, coins, species progress bar, current rod;
     ///  * a 4 x 2 grid of species cards: a live (gently swimming) model of each caught fish in a frame of
     ///    its rarity colour with the catch count, a dark silhouette and "???" for the ones still missing;
@@ -23,11 +23,9 @@ namespace UpsideDownFishing
         const float DetailW = 0.2f, DetailH = 0.27f;
         static int DescW => Loc.IsChinese ? 24 : 26;   // detail text wrap width (a CJK char counts 2)
 
-        static readonly Color Navy = new Color(0.05f, 0.1f, 0.25f, 0.93f);
-        static readonly Color Gold = new Color(0.95f, 0.76f, 0.33f);
-        static readonly Color CardBg = new Color(0.1f, 0.19f, 0.42f, 0.95f);
-        static readonly Color CardBgLocked = new Color(0.06f, 0.11f, 0.25f, 0.95f);
-        static readonly Color FrameLocked = new Color(0.25f, 0.33f, 0.52f, 0.9f);
+        static readonly Color CardBg = new Color32(44, 98, 137, 255);
+        static readonly Color CardBgLocked = new Color32(38, 66, 104, 255);
+        static readonly Color FrameLocked = new Color32(165, 200, 205, 255);
         static readonly Color Muted = new Color(0.62f, 0.72f, 0.88f);
 
         CollectionManager m_Collection;
@@ -80,22 +78,21 @@ namespace UpsideDownFishing
         void Build()
         {
             var t = transform;
-            // gold rim + navy panel
-            Panel("Rim", t, new Vector2(0, (Top + Bottom) * 0.5f), W + 0.006f, Top - Bottom + 0.006f, 0.018f, Gold, 0.004f, 0);
-            Panel("Panel", t, new Vector2(0, (Top + Bottom) * 0.5f), W, Top - Bottom, 0.015f, Navy, 0.003f, 1);
+            OceanSticker.Frame("Panel", t, new Vector2(0, (Top + Bottom) * 0.5f),
+                W, Top - Bottom, 0.018f, OceanSticker.Mint, 0.006f, 0);
 
             // header
             float left = -W * 0.5f + 0.016f, right = W * 0.5f - 0.016f;
-            m_Title = Text("Title", t, new Vector3(left, 0.119f, 0), 0.0042f, TextAnchor.MiddleLeft, Gold);
+            m_Title = Text("Title", t, new Vector3(left, 0.119f, 0), 0.0042f, TextAnchor.MiddleLeft, OceanSticker.Ink);
             m_Title.text = Loc.T("<b>Fish Log</b>", "<b>钓鱼图鉴</b>");
-            m_Coins = Text("Coins", t, new Vector3(right, 0.119f, 0), 0.0032f, TextAnchor.MiddleRight, new Color(1f, 0.9f, 0.6f));
+            m_Coins = Text("Coins", t, new Vector3(right, 0.119f, 0), 0.0032f, TextAnchor.MiddleRight, OceanSticker.Ink);
             Coin(t, new Vector2(right - 0.05f, 0.119f));
             float barW = 0.15f, barY = 0.096f;
-            Panel("BarTrack", t, new Vector2(left + barW * 0.5f, barY), barW, 0.008f, 0.004f, new Color(0.02f, 0.05f, 0.14f, 0.9f), 0.002f, 2);
-            m_ProgressFill = Panel("BarFill", t, new Vector2(left, barY), 1f, 0.006f, 0.003f, Gold, 0.001f, 3, pivotLeft: true).transform;
+            Panel("BarTrack", t, new Vector2(left + barW * 0.5f, barY), barW, 0.008f, 0.004f, OceanSticker.Ink, 0.002f, 3);
+            m_ProgressFill = Panel("BarFill", t, new Vector2(left, barY), 1f, 0.006f, 0.003f, OceanSticker.Yellow, 0.001f, 4, pivotLeft: true).transform;
             m_ProgressFill.localScale = new Vector3(0.001f, 1, 1);
-            m_Progress = Text("Progress", t, new Vector3(left + barW + 0.008f, barY, 0), 0.0024f, TextAnchor.MiddleLeft, Color.white);
-            m_Rod = Text("Rod", t, new Vector3(right, barY, 0), 0.0021f, TextAnchor.MiddleRight, Muted);
+            m_Progress = Text("Progress", t, new Vector3(left + barW + 0.008f, barY, 0), 0.0024f, TextAnchor.MiddleLeft, OceanSticker.Ink);
+            m_Rod = Text("Rod", t, new Vector3(right, barY, 0), 0.0021f, TextAnchor.MiddleRight, OceanSticker.Ink);
 
             // species cards
             for (int i = 0; i < FishSpecies.All.Count; i++)
@@ -110,15 +107,15 @@ namespace UpsideDownFishing
                 c.model = new GameObject("Model").transform;
                 c.model.SetParent(root, false);
                 c.model.localPosition = new Vector3(0, 0.011f, -0.014f);
-                c.live = SpawnFish(c.sp, c.model, 0.064f, false);
-                c.shadow = SpawnFish(c.sp, c.model, 0.064f, true);
+                c.live = SpawnFish(c.sp, c.model, 0.057f, false);
+                c.shadow = SpawnFish(c.sp, c.model, 0.057f, true);
                 c.name = Text("Name", root, new Vector3(0, -0.03f, 0), 0.0017f, TextAnchor.MiddleCenter, Color.white);
                 c.count = Text("Count", root, new Vector3(CardW * 0.5f - 0.006f, CardH * 0.5f - 0.009f, 0), 0.0018f, TextAnchor.MiddleRight, new Color(1f, 0.9f, 0.6f));
                 m_Cards.Add(c);
             }
 
             // decorations
-            m_DecorTitle = Text("DecorTitle", t, new Vector3(left, ChipY + 0.0185f, 0), 0.0021f, TextAnchor.MiddleLeft, Gold);
+            m_DecorTitle = Text("DecorTitle", t, new Vector3(left, ChipY + 0.0185f, 0), 0.0021f, TextAnchor.MiddleLeft, OceanSticker.Ink);
             m_DecorTitle.text = Loc.T("Room decorations", "房间装饰");
             for (int i = 0; i < CollectionManager.Decor.Count; i++)
             {
@@ -131,12 +128,13 @@ namespace UpsideDownFishing
                 m_Chips.Add(ch);
             }
 
-            m_Footer = Text("Footer", t, new Vector3(0, Bottom - 0.013f, 0), 0.0019f, TextAnchor.MiddleCenter, Muted);
+            Panel("FooterPaper", t, new Vector2(0, Bottom - 0.013f), W, 0.019f, 0.0095f, OceanSticker.Cream, 0.003f, 3);
+            m_Footer = Text("Footer", t, new Vector3(0, Bottom - 0.013f, 0), 0.00175f, TextAnchor.MiddleCenter, OceanSticker.Ink);
             m_Footer.text = Loc.T("Look at an entry for details   ·   Left X: rescan room   ·   Right A: language",
                                   "看向条目查看详情　·　左手 X：重新扫描房间　·　右手 A：切换语言");
 
             // gaze highlight: a gold glow around the looked-at card / chip
-            var hl = new Color(1f, 0.85f, 0.35f, 0.85f);
+            var hl = OceanSticker.Yellow;
             m_HighlightCard = Panel("HighlightCard", t, Vector2.zero, CardW + 0.008f, CardH + 0.008f, 0.013f, hl, 0.0028f, 3).transform;
             m_HighlightChip = Panel("HighlightChip", t, Vector2.zero, CardW + 0.008f, ChipH + 0.008f, ChipH * 0.5f + 0.004f, hl, 0.0028f, 3).transform;
             m_HighlightCard.gameObject.SetActive(false);
@@ -152,16 +150,15 @@ namespace UpsideDownFishing
             m_DetailRoot = new GameObject("Detail").transform;
             m_DetailRoot.SetParent(transform, false);
             m_DetailRoot.localPosition = new Vector3(W * 0.5f + 0.012f + DetailW * 0.5f, 0f, 0f);
-            Panel("Rim", m_DetailRoot, Vector2.zero, DetailW + 0.006f, DetailH + 0.006f, 0.018f, Gold, 0.004f, 0);
-            Panel("Bg", m_DetailRoot, Vector2.zero, DetailW, DetailH, 0.015f, Navy, 0.003f, 1);
-            Panel("Stage", m_DetailRoot, new Vector2(0, 0.075f), DetailW - 0.024f, 0.09f, 0.012f, CardBg, 0.002f, 2);
+            OceanSticker.Frame("Detail", m_DetailRoot, Vector2.zero, DetailW, DetailH, 0.018f, OceanSticker.Cream, 0.006f, 0);
+            Panel("Stage", m_DetailRoot, new Vector2(0, 0.075f), DetailW - 0.024f, 0.09f, 0.012f, CardBg, 0.002f, 3);
             m_DetailPivot = new GameObject("ModelPivot").transform;
             m_DetailPivot.SetParent(m_DetailRoot, false);
             m_DetailPivot.localPosition = new Vector3(0, 0.075f, -0.03f);
-            m_DetailName = Text("Name", m_DetailRoot, new Vector3(0, 0.015f, 0), 0.0034f, TextAnchor.MiddleCenter, Color.white);
+            m_DetailName = Text("Name", m_DetailRoot, new Vector3(0, 0.015f, 0), 0.0034f, TextAnchor.MiddleCenter, OceanSticker.Ink);
             m_DetailBadge = new RarityBadge(m_DetailRoot, m_Font, 0.0021f, 0.5f);
             m_DetailBadge.Root.localPosition = new Vector3(0, -0.006f, -0.001f);
-            m_DetailText = Text("Text", m_DetailRoot, new Vector3(-DetailW * 0.5f + 0.014f, -0.022f, 0), 0.00215f, TextAnchor.UpperLeft, Color.white);
+            m_DetailText = Text("Text", m_DetailRoot, new Vector3(-DetailW * 0.5f + 0.014f, -0.022f, 0), 0.00215f, TextAnchor.UpperLeft, OceanSticker.Ink);
             m_DetailRoot.gameObject.SetActive(false);
         }
 
@@ -219,7 +216,7 @@ namespace UpsideDownFishing
             return go;
         }
 
-        static void RoundRect(MeshKit k, Vector2 c, float w, float h, float r, Color col)
+        internal static void RoundRect(MeshKit k, Vector2 c, float w, float h, float r, Color col)
         {
             r = Mathf.Min(r, w * 0.5f, h * 0.5f);
             int center = k.Add(new Vector3(c.x, c.y, 0f), col, Vector3.back);
@@ -327,9 +324,9 @@ namespace UpsideDownFishing
                 int have = d.unlockedDecor.Contains(ch.def.id) ? 1 : 0;
                 if (have == ch.shown) continue;
                 ch.shown = have;
-                Tint(ch.bg, have == 1 ? new Color(0.16f, 0.42f, 0.5f, 0.95f) : CardBgLocked);
+                Tint(ch.bg, have == 1 ? OceanSticker.Teal : CardBgLocked);
                 ch.label.text = ch.def.displayName;
-                ch.label.color = have == 1 ? Color.white : new Color(Muted.r, Muted.g, Muted.b, 0.7f);
+                ch.label.color = have == 1 ? OceanSticker.Ink : Muted;
             }
         }
 
@@ -354,11 +351,21 @@ namespace UpsideDownFishing
 
         // ------------------------------------------------------------------ gaze + detail
 
+        const int GazeOnDetail = -2;
+
+        /// <summary>Index of the card / chip under the gaze, <see cref="GazeOnDetail"/> when reading the open
+        /// detail panel, or -1.</summary>
         int EntryUnderGaze()
         {
             var hit = GazeProvider.HitPlane(transform.position, transform.forward);
             if (!hit.HasValue) return -1;
             Vector3 p = transform.InverseTransformPoint(hit.Value);
+            if (m_DetailRoot.gameObject.activeSelf)
+            {
+                Vector3 c = m_DetailRoot.localPosition;
+                // a small margin, so the gap between the log and the detail panel does not count as "away"
+                if (Mathf.Abs(p.x - c.x) < DetailW * 0.5f + 0.02f && Mathf.Abs(p.y - c.y) < DetailH * 0.5f + 0.01f) return GazeOnDetail;
+            }
             for (int i = 0; i < m_Cards.Count; i++)
                 if (Mathf.Abs(p.x - m_Cards[i].pos.x) < CardW * 0.5f + Gap * 0.5f && Mathf.Abs(p.y - m_Cards[i].pos.y) < CardH * 0.5f + Gap * 0.5f) return i;
             for (int i = 0; i < m_Chips.Count; i++)
@@ -370,9 +377,18 @@ namespace UpsideDownFishing
         {
             // hysteresis: a new entry must hold the gaze for a moment; losing all entries clears after a while
             int e = EntryUnderGaze();
+            if (e == GazeOnDetail)
+            {
+                // reading the details: keep the current entry, whatever the eyes crossed on the way here
+                m_Candidate = -1; m_CandidateTime = 0f; m_LostTime = 0f;
+                ShowEntry(m_Gaze);
+                return;
+            }
             if (e != m_Candidate) { m_Candidate = e; m_CandidateTime = 0f; }
             m_CandidateTime += dt;
-            if (e >= 0 && e != m_Gaze && m_CandidateTime > (m_Gaze < 0 ? 0.2f : 0.15f)) m_Gaze = e;
+            // while details are open, switching needs a real look (0.3 s), so the cards the eyes sweep over
+            // on the way to the detail panel do not replace it
+            if (e >= 0 && e != m_Gaze && m_CandidateTime > (m_Gaze < 0 ? 0.2f : 0.3f)) m_Gaze = e;
             if (e < 0) { m_LostTime += dt; if (m_LostTime > 0.6f) m_Gaze = -1; }
             else m_LostTime = 0f;
             ShowEntry(m_Gaze);
@@ -416,8 +432,8 @@ namespace UpsideDownFishing
                 m_DetailName.text = $"<b>{sp.displayName}</b>";
                 int cm = entry != null ? Mathf.RoundToInt(entry.biggest * 100f) : 0;
                 m_DetailText.text =
-                    Loc.T($"Caught <color=#FFE08A>x{n}</color>    Biggest <color=#FFE08A>{cm} cm</color>\n<color=#FFE08A>{sp.coins}</color> coins each",
-                          $"已钓到 <color=#FFE08A>x{n}</color>    最大 <color=#FFE08A>{cm} 厘米</color>\n每条 <color=#FFE08A>{sp.coins}</color> 金币") +
+                    Loc.T($"Caught <b>x{n}</b>    Biggest <b>{cm} cm</b>\n<b>{sp.coins}</b> coins each",
+                          $"已钓到 <b>x{n}</b>    最大 <b>{cm} 厘米</b>\n每条 <b>{sp.coins}</b> 金币") +
                     "\n\n" + Loc.Wrap(sp.description, DescW);
                 return;
             }
@@ -432,7 +448,7 @@ namespace UpsideDownFishing
                 hint = Loc.T($"Only bites on the {rodName} or better.", $"要用{rodName}或更好的鱼竿，它才会咬钩。");
             }
             else hint = Loc.T("It's out there in the sea above. Keep casting!", "它就在头顶的海里，继续抛竿吧！");
-            m_DetailText.text = $"<color=#9FB8E0>{Loc.T("Not caught yet", "还没钓到")}</color>\n\n" + Loc.Wrap(hint, DescW);
+            m_DetailText.text = $"<b>{Loc.T("Not caught yet", "还没钓到")}</b>\n\n" + Loc.Wrap(hint, DescW);
         }
 
         void ShowDecor(DecorDef dec)
@@ -441,8 +457,8 @@ namespace UpsideDownFishing
             m_DetailBadge.SetActive(false);
             m_DetailName.text = $"<b>{dec.displayName}</b>";
             m_DetailText.text = have
-                ? Loc.T("<color=#8CFF9A>Unlocked!</color>\n\nIt's in your room now.", "<color=#8CFF9A>已解锁！</color>\n\n它已经出现在你的房间里了。")
-                : $"<color=#9FB8E0>{Loc.T("Locked", "未解锁")}</color>\n\n" + Loc.Wrap(Loc.T("To unlock: ", "解锁条件：") + dec.requirement, DescW);
+                ? Loc.T("<b>Unlocked!</b>\n\nIt's in your room now.", "<b>已解锁！</b>\n\n它已经出现在你的房间里了。")
+                : $"<b>{Loc.T("Locked", "未解锁")}</b>\n\n" + Loc.Wrap(Loc.T("To unlock: ", "解锁条件：") + dec.requirement, DescW);
         }
     }
 }

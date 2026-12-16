@@ -26,11 +26,11 @@ Material:
     m_Ints: []
     m_Floats:
     - _AlphaWrite: 0.5
-    - _Falloff: 0.45
-    - _Glow: 0.03
-    - _Intensity: 0.6
-    - _Scale: 3.2
+    - _Falloff: 0.4
+    - _Glow: 0.045
+    - _Intensity: 0.82
+    - _Scale: 2.75
     m_Colors:
-    - _Color: {r: 0.72, g: 0.95, b: 1, a: 1}
+    - _Color: {r: 0.82, g: 0.97, b: 0.95, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

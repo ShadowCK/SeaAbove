@@ -5,7 +5,7 @@ namespace UpsideDownFishing
 {
     /// <summary>
     /// The room aquarium - an UPSIDE-DOWN tank, like the ceiling sea: gravity inside is reversed.
-    ///   * Sealed glass lid on top (keeps the water from floating away), dark slate top frame and
+    ///   * Sealed opaque aqua lid on top (keeps the water from floating away), dark slate top frame and
     ///     corner posts, glass walls, and a completely OPEN bottom (no glass, board or base).
     ///   * The water clings to the lid; its surface is one big downward-facing sheet just above the
     ///     bottom edge of the glass. Decor (Tripo: gravel bed, rocks, corals, plants, ruin arch) is
@@ -77,6 +77,7 @@ namespace UpsideDownFishing
             BuildPlants();
             BuildBubbles();
             Place(room, head);
+            BuildFloorDeck(room, head);
         }
 
         // ---------------------------------------------------------------- placement
@@ -116,6 +117,29 @@ namespace UpsideDownFishing
             transform.rotation = Quaternion.LookRotation(toEye.sqrMagnitude > 1e-4f ? toEye.normalized : -fwd);
         }
 
+        // ---------------------------------------------------------------- floor deck
+
+        void BuildFloorDeck(RoomModel room, Transform head)
+        {
+            // Position once using the starting head pose; the deck stays anchored in the room.
+            Vector3 start = new Vector3(head.position.x, room.floorY, head.position.z);
+            Vector3 end = new Vector3(transform.position.x, room.floorY, transform.position.z);
+            Vector3 direction = end - start;
+            float distance = direction.magnitude;
+            direction = distance > 0.01f ? direction / distance : -transform.forward;
+            float length = Mathf.Max(2.2f, distance + 1.6f);
+            var fit = TackleModels.LoadFitted("UDF/Models/Deck/WoodenDeck_CustomOak",
+                new Vector3(1.8f, 0.02f, length), false, stretchXZ: true, exactY: true);
+            if (fit == null)
+            {
+                Debug.LogWarning("[UDF] Wooden deck unavailable. Run UpsideDownFishing > Import Wooden Deck Model.");
+                return;
+            }
+            var go = MeshKit.Spawn("FloorDeck", Track(fit.mesh), fit.material, transform);
+            go.transform.SetPositionAndRotation((start + end) * 0.5f + Vector3.up * 0.002f,
+                Quaternion.LookRotation(direction, Vector3.up));
+        }
+
         // ---------------------------------------------------------------- legs
 
         void BuildLegs()
@@ -131,8 +155,8 @@ namespace UpsideDownFishing
             else
             {
                 var k = new MeshKit();
-                k.Box(new Vector3(0, len * 0.5f, 0), new Vector3(size * 0.8f, len, size * 0.8f), new Color(0.86f, 0.5f, 0.22f));
-                k.Box(new Vector3(0, len - 0.06f, 0), new Vector3(size, 0.12f, size), new Color(0.8f, 0.46f, 0.2f));
+                k.Box(new Vector3(0, len * 0.5f, 0), new Vector3(size * 0.8f, len, size * 0.8f), new Color(0.48f, 0.32f, 0.21f));
+                k.Box(new Vector3(0, len - 0.06f, 0), new Vector3(size, 0.12f, size), new Color(0.43f, 0.28f, 0.18f));
                 mesh = k.Build("AquariumLeg"); mat = UDFAssets.Toon_(Color.white);
             }
             foreach (float sx in new[] { -1f, 1f })
@@ -156,7 +180,7 @@ namespace UpsideDownFishing
             rim.Box(new Vector3(0, y, -D * 0.5f + FrameW * 0.5f - 0.004f), new Vector3(W + 0.008f, FrameH, FrameW), Slate);
             rim.Box(new Vector3(W * 0.5f - FrameW * 0.5f + 0.004f, y, 0), new Vector3(FrameW, FrameH, D + 0.008f), Slate);
             rim.Box(new Vector3(-W * 0.5f + FrameW * 0.5f - 0.004f, y, 0), new Vector3(FrameW, FrameH, D + 0.008f), Slate);
-            // lid rim around the glass cover
+            // lid rim around the opaque cover
             rim.Box(new Vector3(0, H + 0.005f, D * 0.5f - 0.007f), new Vector3(W + 0.014f, 0.01f, 0.018f), Slate);
             rim.Box(new Vector3(0, H + 0.005f, -D * 0.5f + 0.007f), new Vector3(W + 0.014f, 0.01f, 0.018f), Slate);
             rim.Box(new Vector3(W * 0.5f - 0.007f, H + 0.005f, 0), new Vector3(0.018f, 0.01f, D + 0.014f), Slate);
@@ -164,6 +188,9 @@ namespace UpsideDownFishing
             foreach (float sx in new[] { -1f, 1f })
                 foreach (float sz in new[] { -1f, 1f })
                     rim.Box(new Vector3(sx * (W * 0.5f - 0.005f), H * 0.5f, sz * (D * 0.5f - 0.005f)), new Vector3(0.014f, H, 0.014f), Slate);
+            // Thin aqua cover recessed 1 mm below the rim; share its opaque mesh/material.
+            // Overlap the rim internally so there are no gaps, without coplanar exposed faces.
+            rim.Box(new Vector3(0, H + 0.005f, 0), new Vector3(W - 0.024f, 0.008f, D - 0.024f), new Color(0.22f, 0.41f, 0.43f));
             MeshKit.Spawn("Frame", Track(rim.Build("AquariumFrame")), Track(UDFAssets.Toon_(Color.white)), Tank);
 
             // water: held up against the lid; the box is mounted upside down so the TankWater
@@ -173,9 +200,10 @@ namespace UpsideDownFishing
             var water = new MeshKit();
             water.Box(new Vector3(0, ws.y * 0.5f, 0), ws, Color.white);
             var waterMat = Track(UDFAssets.New(UDFAssets.TankWater));
-            // a strong tint: in MR the real room shows through, pale water just disappears
-            waterMat.SetColor("_ShallowColor", new Color(0.2f, 0.72f, 0.97f));
-            waterMat.SetColor("_DeepColor", new Color(0.03f, 0.32f, 0.72f));
+            // Keep enough color to read against the real room through passthrough.
+            waterMat.SetColor("_ShallowColor", new Color(0.15f, 0.53f, 0.67f));
+            waterMat.SetColor("_DeepColor", new Color(0.05f, 0.25f, 0.49f));
+            waterMat.SetColor("_SkyColor", new Color(0.56f, 0.74f, 0.78f));
             waterMat.SetFloat("_Absorb", 3f);
             waterMat.SetFloat("_MaxAlpha", 0.72f);
             waterMat.SetVector("_Size", new Vector4(ws.x, ws.y, ws.z, 0));
@@ -184,7 +212,7 @@ namespace UpsideDownFishing
             waterGo.transform.localRotation = Quaternion.Euler(0, 0, 180f);
             waterGo.GetComponent<MeshRenderer>().sortingOrder = 1;
 
-            // glass: 4 walls + the sealed lid; the bottom stays open
+            // glass: 4 walls only; the lid is opaque and the bottom stays open
             var glass = new Mesh { name = "AquariumGlass" };
             var vs = new List<Vector3>(); var ns = new List<Vector3>(); var us = new List<Vector2>(); var ts = new List<int>();
             void Panel(Vector3 c, Vector3 u, Vector3 v, Vector3 n)
@@ -200,7 +228,6 @@ namespace UpsideDownFishing
             Panel(new Vector3(0, hh, -hd), Vector3.right * hw, Vector3.up * hh, Vector3.back);
             Panel(new Vector3(hw, hh, 0), Vector3.forward * hd, Vector3.up * hh, Vector3.right);
             Panel(new Vector3(-hw, hh, 0), Vector3.forward * hd, Vector3.up * hh, Vector3.left);
-            Panel(new Vector3(0, H + 0.002f, 0), Vector3.right * hw, Vector3.back * hd, Vector3.up);
             glass.SetVertices(vs); glass.SetNormals(ns); glass.SetUVs(0, us); glass.SetTriangles(ts, 0);
             glass.RecalculateBounds();
             Track(glass);

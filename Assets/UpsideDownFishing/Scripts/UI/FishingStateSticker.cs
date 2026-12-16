@@ -2,28 +2,29 @@ using UnityEngine;
 
 namespace UpsideDownFishing
 {
-    public enum FishingAction { None = -1, Reel, StopReeling, SetHookDown, PullLeft, BowTowardFish, GrabFish, CastHold, CastRelease }
+    // Values retain their cells in the existing atlases.
+    public enum FishingAction { None = -1, SetHookDown = 2, PullLeft = 3, GrabFish = 5, CastHold, CastRelease }
+    public enum FishingFeedback { None = -1, FishOut, Perfect, Timing, Hooked, LineSnapped, Escaped, Waiting, Resting }
 
     /// <summary>One world-space quad sampling a frame from a fishing sticker atlas.</summary>
     public sealed class FishingStateSticker : MonoBehaviour
     {
-        public enum State { None = -1, Bite, Rush, SideRun, HeadShake, Jump, Tired }
-
         Mesh m_Mesh;
         Material m_Material;
-        Texture2D m_Atlas, m_CastAtlas, m_VisibleAtlas;
+        Texture2D m_Atlas, m_CastAtlas, m_FeedbackAtlas, m_VisibleAtlas;
         int m_Frame = -1;
         readonly Vector2[] m_Uv = new Vector2[4];
 
-        public static FishingStateSticker Create(Transform parent, Vector3 position, float size, int order, bool actions = false)
+        public static FishingStateSticker Create(Transform parent, Vector3 position, float size, int order)
         {
             var go = new GameObject("FishingStateSticker");
             go.transform.SetParent(parent, false);
             go.transform.localPosition = position;
             go.transform.localScale = Vector3.one * size;
             var sticker = go.AddComponent<FishingStateSticker>();
-            sticker.m_Atlas = Resources.Load<Texture2D>(actions ? "UDF/Icons/FishingActions" : "UDF/Icons/FishingStates");
-            if (actions) sticker.m_CastAtlas = Resources.Load<Texture2D>("UDF/Icons/FishingCast");
+            sticker.m_Atlas = Resources.Load<Texture2D>("UDF/Icons/FishingActions");
+            sticker.m_CastAtlas = Resources.Load<Texture2D>("UDF/Icons/FishingCast");
+            sticker.m_FeedbackAtlas = Resources.Load<Texture2D>("UDF/Icons/FishingFeedback");
             sticker.m_Mesh = new Mesh { name = "FishingStateSticker" };
             sticker.m_Mesh.vertices = new[] { new Vector3(-0.5f, -0.5f, 0), new Vector3(0.5f, -0.5f, 0), new Vector3(0.5f, 0.5f, 0), new Vector3(-0.5f, 0.5f, 0) };
             sticker.m_Mesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
@@ -46,8 +47,7 @@ namespace UpsideDownFishing
             return ShowFrame(m_Atlas, (int)action, 3, mirror);
         }
 
-        /// <returns>Whether an image is available for this state.</returns>
-        public bool Show(State state, bool mirror = false) => ShowFrame(m_Atlas, (int)state, 3, mirror);
+        public bool ShowFeedback(FishingFeedback feedback) => ShowFrame(m_FeedbackAtlas, (int)feedback, 4, false);
 
         bool ShowFrame(Texture2D atlas, int frame, int rows, bool mirror)
         {
@@ -68,8 +68,11 @@ namespace UpsideDownFishing
                 m_Mesh.uv = m_Uv;
             }
             var scale = transform.localScale;
-            scale.x = Mathf.Abs(scale.x) * (mirror ? -1f : 1f);
-            transform.localScale = scale;
+            if ((scale.x < 0f) != mirror)
+            {
+                scale.x = -scale.x;
+                transform.localScale = scale;
+            }
             if (gameObject.activeSelf != visible) gameObject.SetActive(visible);
             return visible;
         }

@@ -98,6 +98,20 @@ namespace UpsideDownFishing.EditorTools
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
 
             UDFAppIconSetup.EnsureAdaptiveIcons();
+            RefreshPicoSystemSplash();
+        }
+
+        /// <summary>
+        /// PXR_Settings only caches the splash PNG path in OnValidate (non-serialized), and the build reads that cache
+        /// to emit pvr.app.splash. Re-run OnValidate so the system splash (SeaAboveSplash.png) is always packaged.
+        /// </summary>
+        static void RefreshPicoSystemSplash()
+        {
+            var pxr = AssetDatabase.LoadMainAssetAtPath("Assets/XR/Settings/PXR_Settings.asset");
+            if (pxr == null) return;
+            var onValidate = pxr.GetType().GetMethod("OnValidate",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            onValidate?.Invoke(pxr, null);
         }
 
         /// <summary>Loads the release key from Keystore/signing.properties (git-ignored; passwords are never logged or stored in ProjectSettings).</summary>

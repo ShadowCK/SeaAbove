@@ -17,6 +17,8 @@ namespace UpsideDownFishing
         public const float ShallowBand = 1.3f;
         [Tooltip("Surface sits slightly below the real ceiling so it never z-fights with it.")]
         public float surfaceOffset = 0.03f;
+        [Tooltip("Show the short shaft of light below the ceiling sea.")]
+        public bool showLightShaft = true;
 
         public RoomModel Room { get; private set; }
         public float SurfaceY => Room.ceilingY - surfaceOffset;
@@ -25,7 +27,13 @@ namespace UpsideDownFishing
         static readonly Vector4[] s_Ripples = new Vector4[4];
         static int s_RippleIndex;
         static readonly int RipplesId = Shader.PropertyToID("_UDF_Ripples");
+        static readonly int RippleTexId = Shader.PropertyToID("_RippleTex");
+        static readonly int LightShaftOriginId = Shader.PropertyToID("_LightShaftOrigin");
+        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         readonly List<Object> m_OwnedResources = new List<Object>();
+        Transform m_LightShaft;
+        Material m_LightShaftMat;
+        static readonly Color LightShaftTint = new Color(0.83f, 0.99f, 0.97f, 0.21f);
 
         T Track<T>(T resource) where T : Object
         {
@@ -40,7 +48,7 @@ namespace UpsideDownFishing
             m_OwnedResources.Clear();
         }
 
-        public void Build(RoomModel room)
+        public void Build(RoomModel room, Transform head = null)
         {
             Room = room;
             foreach (Transform c in transform) Destroy(c.gameObject);
@@ -50,13 +58,15 @@ namespace UpsideDownFishing
 
             var surfaceMat = Track(UDFAssets.New(UDFAssets.CeilingWater));
             m_SurfaceMat = surfaceMat;
+            m_RippleBound = false;
             StartRippleJob();
-            if (s_RippleTex != null) surfaceMat.SetTexture("_RippleTex", s_RippleTex);   // else Update assigns it when ready
+            BindRippleTexture(); // Update binds it once the worker finishes.
             m_WaveL = surfaceMat.GetFloat("_WaveLength"); m_WaveA = surfaceMat.GetFloat("_WaveHeight");
             m_WaveDir = surfaceMat.GetFloat("_WaveDir"); m_WaveChop = surfaceMat.GetFloat("_Choppiness");
             m_WaveTime = surfaceMat.GetFloat("_WaveTimeScale");
             var surfaceMesh = Track(BuildSurface(room.ceilingPolygon, SurfaceY));
             MeshKit.Spawn("WaterSurface", surfaceMesh, surfaceMat, transform);
+            BuildLightShaft(room, head);
 
             var volMat = Track(UDFAssets.New(UDFAssets.WaterVolume));
             volMat.SetFloat("_SurfaceY", SurfaceY);
@@ -69,8 +79,77 @@ namespace UpsideDownFishing
             BuildBubbles(room);
             BuildMarineSnow(room);
             BuildWallCaustics(room);
-            BuildFloorCaustics(room);
+            // BuildFloorCaustics(room);   // needs the _Floor mode of UDF_WallCaustics (not in the current shader)
             BuildAirBubbles(room);
+        }
+
+        void BuildLightShaft(RoomModel room, Transform head)
+        {
+            m_LightShaft = null;
+            m_LightShaftMat = null;
+            if (room.Height < 1.8f) return;
+
+            Vector2 center = room.Centroid;
+            Vector2 forward = Vector2.up;
+            if (head)
+            {
+                center = new Vector2(head.position.x, head.position.z);
+                Vector3 facing = head.forward;
+                var flatFacing = new Vector2(facing.x, facing.z);
+                if (flatFacing.sqrMagnitude > 0.01f) forward = flatFacing.normalized;
+            }
+            Vector2 side = new Vector2(forward.y, -forward.x);
+            Vector2 origin = room.ClampInside(center + forward * 1.45f - side * 0.38f, 0.45f);
+            if (!room.Contains(origin, 0.45f)) return;
+
+            Vector3 across = new Vector3(side.x, 0f, side.y);
+            Vector2 lean = forward * 0.12f + side * 0.17f;
+            var k = new MeshKit();
+            // Bake both fades into vertex alpha. The existing unlit glow pass needs no texture.
+            const int rows = 4, cols = 4;
+            for (int row = 0; row <= rows; row++)
+            {
+                float t = row / (float)rows;
+                t *= t; // Keep a short, soft transition at the moving waterline.
+                float width = Mathf.Lerp(0.09f, 0.23f, t);
+                Vector3 middle = new Vector3(lean.x * t, -0.52f * t, lean.y * t);
+                for (int col = 0; col <= cols; col++)
+                {
+                    float u = col / (float)cols * 2f - 1f;
+                    float edge = 1f - u * u;
+                    float fade = 1f - t;
+                    var color = new Color(1f, 1f, 1f, edge * edge * fade * fade * Mathf.Clamp01(t * 16f));
+                    k.Add(middle + across * (width * 0.5f * u), color);
+                    if (row == 0 || col == 0) continue;
+                    int i = row * (cols + 1) + col;
+                    int above = i - cols - 1;
+                    k.Tri(above - 1, above, i);
+                    k.Tri(above - 1, i, i - 1);
+                }
+            }
+            m_LightShaftMat = Track(UDFAssets.Glow_(LightShaftTint));
+            m_LightShaft = MeshKit.Spawn("SeaLightShaft", Track(k.Build("SeaLightShaft")), m_LightShaftMat, transform).transform;
+            m_LightShaft.position = new Vector3(origin.x, SurfaceY, origin.y);
+            m_SurfaceMat.SetVector(LightShaftOriginId, new Vector4(origin.x, origin.y, 11f, showLightShaft ? 1f : 0f));
+            UpdateLightShaft();
+        }
+
+        void UpdateLightShaft()
+        {
+            if (!m_LightShaft) return;
+            Vector3 p = m_LightShaft.position;
+            if (m_LightShaft.gameObject.activeSelf != showLightShaft)
+            {
+                m_LightShaft.gameObject.SetActive(showLightShaft);
+                m_SurfaceMat.SetVector(LightShaftOriginId, new Vector4(p.x, p.z, 11f, showLightShaft ? 1f : 0f));
+            }
+            if (!showLightShaft) return;
+
+            p.y = SurfaceYAt(p.x, p.z);
+            m_LightShaft.position = p;
+            Color tint = LightShaftTint;
+            tint.a *= 0.92f + 0.08f * Mathf.Sin(Time.time * 1.4f);
+            m_LightShaftMat.SetColor(BaseColorId, tint);
         }
 
         /// <summary>Thin quads hugging the real walls below the water, lit by additive caustics.</summary>
@@ -155,13 +234,14 @@ namespace UpsideDownFishing
             go.GetComponent<MeshRenderer>().receiveShadows = false;
         }
 
-        // ---- capillary ripple slope map (RG = d(height)/du, d(height)/dv, 0.5 = flat)
+        // ---- shared ripple map: RG = fine slopes (0.5 = flat), B = broad stylized line distance
         // Built on a worker thread (512x512 x 40 waves would hitch the main thread), uploaded when ready.
         const int RippleN = 512;
         static Texture2D s_RippleTex;
         static Color32[] s_RipplePx;
         static System.Threading.Tasks.Task s_RippleJob;
         Material m_SurfaceMat;
+        bool m_RippleBound;
 
         void Awake() => StartRippleJob();
 
@@ -173,6 +253,7 @@ namespace UpsideDownFishing
 
         void Update()
         {
+            UpdateLightShaft();
             if (s_RippleTex == null && s_RippleJob != null && s_RippleJob.IsCompleted && s_RipplePx != null)
             {
                 s_RippleTex = new Texture2D(RippleN, RippleN, TextureFormat.RGBA32, true, true)
@@ -186,8 +267,14 @@ namespace UpsideDownFishing
                 s_RippleTex.Apply(true, true);   // mip chain (mips average the slope: correct far-away smoothing)
                 s_RipplePx = null;
             }
-            if (s_RippleTex != null && m_SurfaceMat != null && m_SurfaceMat.GetTexture("_RippleTex") != s_RippleTex)
-                m_SurfaceMat.SetTexture("_RippleTex", s_RippleTex);
+            BindRippleTexture();
+        }
+
+        void BindRippleTexture()
+        {
+            if (m_RippleBound || s_RippleTex == null || m_SurfaceMat == null || !m_SurfaceMat.HasProperty(RippleTexId)) return;
+            m_SurfaceMat.SetTexture(RippleTexId, s_RippleTex);
+            m_RippleBound = true;
         }
 
         /// <summary>
@@ -232,16 +319,37 @@ namespace UpsideDownFishing
             }
             // a few extreme crests set the max: normalise to a high percentile instead and clip the rest
             float scale = 1f / (max * 0.6f);
+            // Bake a coarse periodic cell-edge field into the unused blue channel. This restores
+            // readable stylized wave lines without extra texture samples or per-pixel cell searches.
+            const int Cells = 2;
+            var sites = new Vector2[Cells * Cells];
+            for (int i = 0; i < sites.Length; i++)
+                sites[i] = new Vector2(0.2f + (float)rnd.NextDouble() * 0.6f, 0.2f + (float)rnd.NextDouble() * 0.6f);
             var px = new Color32[N * N];
             for (int i = 0; i < px.Length; i++)
+            {
+                float cx = (i % N) * (Cells / (float)N), cy = (i / N) * (Cells / (float)N);
+                int ix = Mathf.FloorToInt(cx), iy = Mathf.FloorToInt(cy);
+                float fx = cx - ix, fy = cy - iy, first = 100f, second = 100f;
+                for (int y = -1; y <= 1; y++)
+                for (int x = -1; x <= 1; x++)
+                {
+                    var site = sites[((iy + y + Cells) % Cells) * Cells + (ix + x + Cells) % Cells];
+                    float dx = x + site.x - fx, dy = y + site.y - fy;
+                    float distance = dx * dx + dy * dy;
+                    if (distance < first) { second = first; first = distance; }
+                    else if (distance < second) second = distance;
+                }
+                byte gap = (byte)Mathf.RoundToInt(Mathf.Clamp01(Mathf.Sqrt(second) - Mathf.Sqrt(first)) * 255f);
                 px[i] = new Color32((byte)Mathf.RoundToInt(Mathf.Clamp01(gx[i] * scale * 0.5f + 0.5f) * 255f),
-                                    (byte)Mathf.RoundToInt(Mathf.Clamp01(gy[i] * scale * 0.5f + 0.5f) * 255f), 128, 255);
+                                    (byte)Mathf.RoundToInt(Mathf.Clamp01(gy[i] * scale * 0.5f + 0.5f) * 255f), gap, 255);
+            }
             return px;
         }
 
         // ---- CPU copy of the shader's big waves (UDF_CeilingWater.shader: Waves / vert), so things that float
         // on the surface (the bobber) ride the same swell the player sees.
-        float m_WaveL = 2.2f, m_WaveA = 0.055f, m_WaveDir = 25f, m_WaveChop = 1.3f, m_WaveTime = 0.7f;
+        float m_WaveL = 2.2f, m_WaveA = 0.075f, m_WaveDir = 25f, m_WaveChop = 1.35f, m_WaveTime = 0.7f;
 
         static void AddWave(Vector2 xz, float dirDeg, float wavelength, float amp, float t, float chop, float timeScale, ref float h)
         {
@@ -263,7 +371,6 @@ namespace UpsideDownFishing
             AddWave(xz, d - 47, L * 0.43f, A * 0.38f, t, m_WaveChop, m_WaveTime, ref h);
             AddWave(xz, d + 101, L * 0.29f, A * 0.22f, t, m_WaveChop, m_WaveTime, ref h);
             AddWave(xz, d - 152, L * 0.19f, A * 0.13f, t, m_WaveChop, m_WaveTime, ref h);
-            AddWave(xz, d + 12, L * 2.4f, A * 0.8f, t, m_WaveChop, m_WaveTime, ref h);
             return SurfaceY - (h - A * 0.5f);   // the shader displaces toward the viewer (down)
         }
 

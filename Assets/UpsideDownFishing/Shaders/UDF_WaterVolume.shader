@@ -87,14 +87,14 @@ Shader "UDF/WaterVolume"
                 half dy2 = dy * dy;
                 col += _ShallowWater.rgb * (dy2 * dy2 * dy2) * 0.12h;
 
-                // ---- light shafts: 2 samples along the in-water segment (the beams are very smooth)
+                // ---- light shafts: 4 samples along the in-water segment
                 UNITY_BRANCH if (_ShaftIntensity > 0.001 && pathLen > 0.001)
                 {
                     half shaft = 0.0h;
                     float invDepth = 1.0 / max(_Depth, 0.01);
-                    [unroll] for (int s = 0; s < 2; s++)
+                    [unroll] for (int s = 0; s < 4; s++)
                     {
-                        float f = (s + 0.5) * 0.5;
+                        float f = (s + 0.5) * 0.25;
                         float3 q = lerp(entry, p, f);
                         float hAbove = q.y - _SurfaceY;
                         half hFade = (half)(1.0 - saturate(hAbove * invDepth));
@@ -102,7 +102,7 @@ Shader "UDF/WaterVolume"
                         float2 bq = q.xz - float2(0.25, 0.15) * hAbove;
                         shaft += beams(bq * 1.4, t) * hFade;
                     }
-                    shaft *= 0.5h * (half)saturate(pathLen * 0.8);
+                    shaft *= 0.25h * (half)saturate(pathLen * 0.8);
                     col += _ShaftColor.rgb * shaft * (half)_ShaftIntensity;
                 }
 

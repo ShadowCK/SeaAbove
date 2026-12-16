@@ -22,34 +22,39 @@ Material:
   m_LockedProperties: 
   m_SavedProperties:
     serializedVersion: 3
-    m_TexEnvs: []
+    m_TexEnvs:
+    - _RippleTex:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _CausticNet: 0.85
-    - _Choppiness: 1.3
-    - _DetailStrength: 0.6
+    - _CausticNet: 1.16
+    - _Choppiness: 1.35
+    - _DetailStrength: 0.52
     - _EdgeAlphaFade: 0.015
-    - _FoamBand: 0.05
-    - _Gloss: 260
-    - _NetScale: 1.6
-    - _RimDrop: 0.015
-    - _RimWidth: 0.38
+    - _EnvironmentReflection: 0.45
+    - _FoamBand: 0.075
+    - _Gloss: 520
+    - _NetScale: 0.8
+    - _RimDrop: 0.045
+    - _RimWidth: 0.28
     - _RippleHeight: 0.005
     - _RippleSpeed: 0.55
-    - _ScatterIntensity: 0.9
-    - _Sparkle: 0.9
-    - _SpecIntensity: 0.35
+    - _ScatterIntensity: 0.78
+    - _Sparkle: 0.25
+    - _SpecIntensity: 0.38
     - _WaveDir: 25
-    - _WaveHeight: 0.055
+    - _WaveHeight: 0.075
     - _WaveLength: 2.2
     - _WaveTimeScale: 0.7
     m_Colors:
-    - _DeepTint: {r: 0.059999965, g: 0.45999992, b: 0.8, a: 0.86}
-    - _FoamTint: {r: 0.82, g: 0.95, b: 0.98, a: 0.7}
-    - _ReflectColor: {r: 0.86, g: 0.95, b: 1, a: 1}
-    - _ScatterColor: {r: 0.75, g: 1, b: 1, a: 1}
+    - _DeepTint: {r: 0.035, g: 0.38, b: 0.6, a: 0.7}
+    - _FoamTint: {r: 0.92, g: 0.98, b: 0.97, a: 0.78}
+    - _ReflectColor: {r: 0.72, g: 0.88, b: 0.94, a: 1}
+    - _ScatterColor: {r: 0.65, g: 0.94, b: 0.9, a: 1}
     - _SpecDir: {r: 0.35, g: -1, b: 0.25, a: 0}
     - _SunDir: {r: -0.2, g: 1, b: 0.3, a: 0}
-    - _WaterTint: {r: 0.29999995, g: 0.8, b: 0.97999996, a: 0.32}
+    - _WaterTint: {r: 0.14, g: 0.65, b: 0.72, a: 0.24}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

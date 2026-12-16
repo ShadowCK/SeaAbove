@@ -19,10 +19,6 @@ namespace UpsideDownFishing
         const float Distance = 0.9f;
         const float PanelW = 0.46f, PanelH = 0.3f;
         const float BtnW = 0.18f, BtnH = 0.085f, BtnX = 0.105f, BtnY = -0.01f;
-        static readonly Color PanelCol = new Color(0.06f, 0.12f, 0.3f, 0.88f);
-        static readonly Color BtnCol = new Color(0.14f, 0.26f, 0.55f, 0.9f);
-        static readonly Color BtnHot = new Color(1f, 0.82f, 0.32f, 0.95f);
-        static readonly Color Gold = new Color(1f, 0.88f, 0.5f);
 
         Transform m_Root;
         Transform[] m_Btn = new Transform[2];
@@ -40,28 +36,23 @@ namespace UpsideDownFishing
             m_Root = new GameObject("LanguageWindow").transform;
             m_Root.SetParent(transform, false);
 
-            var bg = new MeshKit(); bg.Box(Vector3.zero, new Vector3(PanelW, PanelH, 0.004f), PanelCol);
-            MeshKit.Spawn("Bg", bg.Build("LangBg"), UDFAssets.Glow_(Color.white), m_Root).transform.localPosition = new Vector3(0, 0, 0.006f);
+            OceanSticker.Frame("Panel", m_Root, Vector2.zero, PanelW, PanelH, 0.026f, OceanSticker.Mint, 0.009f, 0);
 
             var cjk = Loc.FontFor(Language.Chinese);
-            Text("Title", m_Root, new Vector3(0, 0.095f, 0), 0.0052f, cjk, Gold).text = "Language  ·  语言";
+            Text("Title", m_Root, new Vector3(0, 0.095f, 0), 0.0052f, cjk, OceanSticker.Ink).text = "Language  ·  语言";
 
             for (int i = 0; i < 2; i++)
             {
                 var b = new GameObject(i == 0 ? "English" : "Chinese").transform;
                 b.SetParent(m_Root, false);
                 b.localPosition = new Vector3(i == 0 ? -BtnX : BtnX, BtnY, 0f);
-                var box = new MeshKit(); box.Box(Vector3.zero, new Vector3(BtnW, BtnH, 0.004f), Color.white);
-                var go = MeshKit.Spawn("Bg", box.Build("LangBtn"), UDFAssets.Glow_(Color.white), b);
-                go.transform.localPosition = new Vector3(0, 0, 0.002f);
-                m_BtnBg[i] = go.GetComponent<MeshRenderer>();
-                m_BtnBg[i].sortingOrder = 9;
+                m_BtnBg[i] = OceanSticker.Frame("Button", b, Vector2.zero, BtnW, BtnH, 0.022f, OceanSticker.Cream, 0.005f, 7);
                 var lang = (Language)i;
-                m_BtnText[i] = Text("Label", b, Vector3.zero, 0.0068f, Loc.FontFor(lang), Color.white);
+                m_BtnText[i] = Text("Label", b, Vector3.zero, 0.0068f, Loc.FontFor(lang), OceanSticker.Ink);
                 m_BtnText[i].text = i == 0 ? "English" : "中文";
                 m_Btn[i] = b;
             }
-            m_Footer = Text("Footer", m_Root, new Vector3(0, -0.105f, 0), 0.0028f, cjk, new Color(0.75f, 0.85f, 1f));
+            m_Footer = Text("Footer", m_Root, new Vector3(0, -0.105f, 0), 0.0028f, cjk, OceanSticker.Ink);
             m_Root.localScale = Vector3.one * 0.01f;
             Refresh();
         }
@@ -89,15 +80,14 @@ namespace UpsideDownFishing
             for (int i = 0; i < 2; i++)
             {
                 bool hot = (int)m_Selected == i;
-                SetTint(m_BtnBg[i], hot ? BtnHot : BtnCol);
-                m_BtnText[i].color = hot ? new Color(0.07f, 0.13f, 0.3f) : Color.white;
+                SetTint(m_BtnBg[i], hot ? OceanSticker.Yellow : OceanSticker.Cream);
                 m_Btn[i].localScale = Vector3.one * (hot ? 1.06f : 1f);
             }
             m_Footer.font = Loc.FontFor(m_Selected);
             m_Footer.GetComponent<MeshRenderer>().sharedMaterial = m_Footer.font.material;
             m_Footer.text = m_Selected == Language.Chinese
-                ? "看向一种语言，扣动扳机确认\n（也可以推摇杆选择，按 A / X 确认）"
-                : "Look at a language and pull the trigger\n(or push a stick to choose, press A / X to confirm)";
+                ? "看向选项或推摇杆 · 扳机 / A / X 确认"
+                : "Look or tilt stick · Confirm with trigger / A / X";
         }
 
         static void SetTint(MeshRenderer mr, Color c)

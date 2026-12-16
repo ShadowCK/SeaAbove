@@ -11,7 +11,7 @@ namespace UpsideDownFishing
     ///
     /// Aquarium gaze (eye tracking, head gaze as fallback) — read-only info, so a dwell is enough, no click:
     /// the fish you look at notices you, swims to the glass and faces you; keep looking (~0.8 s) and a
-    /// small name card appears beside it.
+    /// small nameplate appears at the aquarium edge.
     /// </summary>
     public class GameHUD : MonoBehaviour
     {
@@ -25,16 +25,24 @@ namespace UpsideDownFishing
         public Aquarium aquarium;
 
         Font m_Font;
-        TextMesh m_Hint, m_Toast, m_Card;
+        TextMesh m_Hint, m_CardName, m_CardCoins;
+        Transform m_CardDiscovery;
+        FishingStateSticker m_ActionSticker;
         string m_HintSrc;
         Transform m_HintRoot, m_CardRoot, m_BookRoot;
-        float m_ToastTimer, m_CardTimer;
+        float m_CardTimer;
         bool m_BookOpen;
         readonly Queue<string> m_Toasts = new Queue<string>();
-        RarityBadge m_CardBadge, m_TankBadge;   // pill tags on the top edge of each card
+        (FishingFeedback Icon, string Caption, string Fallback, float Until) m_FishingNotice;
+        bool m_FishingNoticeShown;
+        string m_GeneralNotice;
+        float m_GeneralNoticeUntil;
+        (FishingAction Action, FishingFeedback Feedback, bool Mirrored) m_RequestedCue = (FishingAction.None, FishingFeedback.None, false);
+        float m_CueSince, m_NextRoutineCue;
+        bool m_RoutineCueAdmitted;
+        const float CueSettleTime = 0.32f, RoutineCueInterval = 0.85f;
+        RarityBadge m_CardBadge;
         CollectionBook m_LogBook;
-        const float CardH = 0.32f;
-        static int CardWrap => Loc.IsChinese ? 36 : 34;   // catch card text width (size 40 lines)
 
         // ---- "Y  Fish Log" tag above the left controller: shown while the player looks at their left hand,
         // with a dot when species were caught since the log was last opened
@@ -53,14 +61,7 @@ namespace UpsideDownFishing
         System.Action<RodDef> m_OnRodChanged;
 
         // ---- aquarium gaze
-        TankFish m_TankFocus;
-        readonly GazeDwell m_TankDwell = new GazeDwell();
-        float m_TankFocusTime;
-        Transform m_TankCardRoot;
-        TextMesh m_TankCard;
-        float m_TankCardShow;
-        string m_TankCardSpeciesId;
-        int m_TankCardCount = -1;
+        TankFishNameplate m_TankNameplate;
 
         void Start()
         {
@@ -70,21 +71,17 @@ namespace UpsideDownFishing
             m_HintRoot = new GameObject("HintRoot").transform;
             m_HintRoot.SetParent(transform, false);
             m_Hint = MakeText("Hint", m_HintRoot, Vector3.zero, 0.0045f, TextAnchor.MiddleCenter, new Color(1, 1, 1, 0.95f));
-            m_Toast = MakeText("Toast", m_HintRoot, new Vector3(0, 0.12f, 0), 0.006f, TextAnchor.MiddleCenter, new Color(1f, 0.95f, 0.6f));
+            m_ActionSticker = FishingStateSticker.Create(m_HintRoot, new Vector3(0, 0.13f, -0.002f), 0.2f, 26);
 
-            m_CardRoot = new GameObject("CatchCard").transform;
-            m_CardRoot.SetParent(transform, false);
-            var cardBg = new MeshKit(); cardBg.Box(Vector3.zero, new Vector3(0.42f, CardH, 0.004f), new Color(0.08f, 0.15f, 0.35f, 0.85f));
-            MeshKit.Spawn("CardBg", cardBg.Build("CardBg"), UDFAssets.Glow_(Color.white), m_CardRoot).transform.localPosition = new Vector3(0, 0, 0.004f);
-            m_Card = MakeText("CardText", m_CardRoot, Vector3.zero, 0.0055f, TextAnchor.MiddleCenter, Color.white);
-            m_CardBadge = new RarityBadge(m_CardRoot, m_Font, 0.0045f);
-            m_CardBadge.Root.localPosition = new Vector3(0f, CardH * 0.5f, -0.002f);   // straddles the top edge
-            m_CardRoot.gameObject.SetActive(false);
+            BuildCatchCard();
 
             // ---- fish log on the left wrist (Y): a card grid with live models, see CollectionBook
             m_BookRoot = new GameObject("CollectionBook").transform;
             m_BookRoot.SetParent(leftHand, false);
-            m_BookRoot.localPosition = new Vector3(-0.06f, -0.005f, -0.005f);
+            // Float the panel above the hand: centred on the controller, the (opaque, depth-writing) glove
+            // sat in front of the cards and hid them. 0.21 m up puts the tilted panel's bottom edge (footer
+            // included, ~0.14 m below its centre) clear of the glove's top; 0.04 m forward keeps it off the wrist.
+            m_BookRoot.localPosition = new Vector3(-0.06f, 0.21f, 0.04f);
             m_BookRoot.localRotation = Quaternion.Euler(30, 0, 0);
             m_LogBook = CollectionBook.Create(m_BookRoot, collection, m_Font);
             m_BookRoot.gameObject.SetActive(false);
@@ -92,25 +89,13 @@ namespace UpsideDownFishing
             m_SeenSpecies = collection.Data.caught.Count;
             try { m_BookUsed = PlayerPrefs.GetInt(BookUsedKey, 0) == 1; } catch { }
 
-            // ---- aquarium fish name card (shown when a tank fish is looked at)
-            m_TankCardRoot = new GameObject("TankFishCard").transform;
-            m_TankCardRoot.SetParent(transform, false);
-            var tcBg = new MeshKit(); tcBg.Box(Vector3.zero, new Vector3(0.26f, 0.11f, 0.003f), new Color(0.08f, 0.15f, 0.35f, 0.82f));
-            var tcMat = UDFAssets.Glow_(Color.white);
-            tcMat.SetFloat("_ZTest", (float)UnityEngine.Rendering.CompareFunction.Always);   // readable through the tank glass
-            var tcGo = MeshKit.Spawn("Bg", tcBg.Build("TankCardBg"), tcMat, m_TankCardRoot);
-            tcGo.transform.localPosition = new Vector3(0, 0, 0.003f);
-            tcGo.GetComponent<MeshRenderer>().sortingOrder = 9;
-            m_TankCard = MakeText("Text", m_TankCardRoot, Vector3.zero, 0.0042f, TextAnchor.MiddleCenter, Color.white);
-            m_TankCard.richText = true;
-            m_TankBadge = new RarityBadge(m_TankCardRoot, m_Font, 0.0034f, 0.5f, 11, true);
-            m_TankBadge.Root.localPosition = new Vector3(0f, 0.055f, -0.002f);
-            m_TankCardRoot.gameObject.SetActive(false);
+            m_TankNameplate = gameObject.AddComponent<TankFishNameplate>();
+            m_TankNameplate.Init(m_Font);
 
             // ---- fight gauges: fish stamina next to the fish, line tension next to the rod
             gameObject.AddComponent<FightGauges>().Init(head, rod, m_Font);
 
-            rod.Message += ShowToast;
+            rod.Feedback += ShowToast;
             rod.Landed += ShowCatchCard;
             if (carrier != null)
             {
@@ -131,7 +116,7 @@ namespace UpsideDownFishing
 
         void OnDestroy()
         {
-            if (rod != null) { rod.Message -= ShowToast; rod.Landed -= ShowCatchCard; }
+            if (rod != null) { rod.Feedback -= ShowToast; rod.Landed -= ShowCatchCard; }
             if (carrier != null) { carrier.Stored -= ShowCatchCard; carrier.Message -= ShowToast; carrier.Released -= m_OnReleased; }
             if (collection != null) { collection.Unlocked -= m_OnUnlocked; collection.RodChanged -= m_OnRodChanged; }
             if (m_BookRoot != null) Destroy(m_BookRoot.gameObject);   // lives on the left hand, not under the HUD
@@ -142,16 +127,15 @@ namespace UpsideDownFishing
             m_TagRoot = new GameObject("BookTag").transform;
             m_TagRoot.SetParent(transform, false);
             const float W = 0.1f, H = 0.028f;
-            CollectionBook.Panel("Rim", m_TagRoot, Vector2.zero, W + 0.003f, H + 0.003f, (H + 0.003f) * 0.5f, new Color(0.95f, 0.76f, 0.33f, 0.9f), 0.003f, 8);
-            CollectionBook.Panel("Bg", m_TagRoot, Vector2.zero, W, H, H * 0.5f, new Color(0.05f, 0.1f, 0.25f, 0.92f), 0.002f, 9);
+            OceanSticker.Frame("Tag", m_TagRoot, Vector2.zero, W, H, H * 0.5f, OceanSticker.Cream, 0.002f, 6);
             // the Y key as a round button
             float kx = -W * 0.5f + H * 0.5f + 0.002f;
-            CollectionBook.Panel("Key", m_TagRoot, new Vector2(kx, 0f), H - 0.006f, H - 0.006f, (H - 0.006f) * 0.5f, new Color(0.95f, 0.76f, 0.33f), 0.001f, 10);
-            var key = MakeText("KeyText", m_TagRoot, new Vector3(kx, 0f, 0f), 0.0024f, TextAnchor.MiddleCenter, new Color(0.07f, 0.12f, 0.28f));
+            CollectionBook.Panel("Key", m_TagRoot, new Vector2(kx, 0f), H - 0.006f, H - 0.006f, (H - 0.006f) * 0.5f, OceanSticker.Yellow, 0.001f, 10);
+            var key = MakeText("KeyText", m_TagRoot, new Vector3(kx, 0f, 0f), 0.0024f, TextAnchor.MiddleCenter, OceanSticker.Ink);
             key.font = Loc.FontFor(Language.English); key.GetComponent<MeshRenderer>().sharedMaterial = key.font.material;
             key.GetComponent<MeshRenderer>().sortingOrder = 11;
             key.text = "Y";
-            var label = MakeText("Label", m_TagRoot, new Vector3(kx + H * 0.5f + 0.002f, 0f, 0f), 0.0024f, TextAnchor.MiddleLeft, Color.white);
+            var label = MakeText("Label", m_TagRoot, new Vector3(kx + H * 0.5f + 0.002f, 0f, 0f), 0.0024f, TextAnchor.MiddleLeft, OceanSticker.Ink);
             label.text = Loc.T("Fish Log", "钓鱼图鉴");
             // "new entries" dot on the top-right corner
             m_TagDot = CollectionBook.Panel("NewDot", m_TagRoot, new Vector2(W * 0.5f - 0.002f, H * 0.5f - 0.002f), 0.011f, 0.011f, 0.0055f, new Color(1f, 0.38f, 0.32f), 0f, 12).transform;
@@ -206,22 +190,158 @@ namespace UpsideDownFishing
 
         static void SetText(TextMesh tm, string s) { if (tm.text != s) tm.text = s; }
 
-        void ShowToast(string msg) { m_Toasts.Enqueue(msg); }
+        void ShowToast(string msg) => m_Toasts.Enqueue(msg);
+
+        static bool IsCorrection(FishingFeedback icon) => icon == FishingFeedback.Timing
+            || icon == FishingFeedback.LineSnapped || icon == FishingFeedback.Escaped;
+
+        void ShowToast(FishingFeedback icon, string caption, string fallback)
+        {
+            // Successful counters already have their own sound and haptics during a fight.
+            if (icon == FishingFeedback.Perfect && caption.Length == 0 && rod.CurrentState == FishingRod.State.Fighting) return;
+            float now = Time.unscaledTime;
+            if (!IsCorrection(icon) && now < m_FishingNotice.Until && IsCorrection(m_FishingNotice.Icon)) return;
+            m_FishingNotice = (icon, caption, fallback, now + (IsCorrection(icon) ? 2.5f : 1.4f));
+            m_FishingNoticeShown = false;
+        }
+
+        void UpdateHints(float now)
+        {
+            string roomMsg = room.CurrentStatus == RoomUnderstanding.Status.Ready ? "" : room.StatusMessage;
+            string carryHint = carrier != null ? carrier.Hint : "";
+            bool roomOrCarry = !string.IsNullOrEmpty(roomMsg) || !string.IsNullOrEmpty(carryHint);
+            bool menu = rod.inputLocked || m_BookOpen;
+            var rodState = rod.CurrentState;
+            bool observingTank = m_TankNameplate.IsVisible && (rodState == FishingRod.State.Idle || rodState == FishingRod.State.Waiting);
+            string hint = !string.IsNullOrEmpty(roomMsg) ? roomMsg : roomOrCarry ? carryHint : menu || observingTank ? "" : rod.Hint;
+
+            bool rodHint = !roomOrCarry && !menu && !string.IsNullOrEmpty(hint);
+            var action = rodHint ? rod.HintAction : FishingAction.None;
+            bool bite = rodHint && rod.CurrentState == FishingRod.State.Bite;
+            bool fighting = rod.CurrentState == FishingRod.State.Fighting;
+            if (bite)
+            {
+                action = FishingAction.SetHookDown;
+                hint = Loc.T("Yank the rod down to set the hook", "向下猛提竿，扎稳鱼钩");
+            }
+            // The side-pull arrow is the only instructional sticker during a fight.
+            if (fighting && action != FishingAction.PullLeft) action = FishingAction.None;
+            var feedback = rodHint ? rod.HintFeedback : FishingFeedback.None;
+            var fight = rod.CurrentFight;
+            bool mirror = action == FishingAction.PullLeft && fight != null && fight.SideDir < 0;
+            bool urgent = bite || action == FishingAction.CastRelease || action == FishingAction.PullLeft;
+            bool primary = (action != FishingAction.None && action != FishingAction.CastHold) || feedback == FishingFeedback.FishOut;
+            bool fightInstruction = fighting && !string.IsNullOrEmpty(hint);
+
+            var request = (action, feedback, mirror);
+            if (request != m_RequestedCue)
+            {
+                // Drop the previous instruction immediately; only a stable new routine cue can take its place.
+                m_RequestedCue = request;
+                m_CueSince = now;
+                m_RoutineCueAdmitted = false;
+            }
+
+            bool canShowNotice = !roomOrCarry && !menu && !primary && !fightInstruction;
+            if (!canShowNotice && m_FishingNoticeShown)
+            {
+                m_FishingNotice = default;
+                m_FishingNoticeShown = false;
+            }
+            var notice = m_FishingNotice;
+            float noticeTimeLeft = notice.Until - now;
+            bool showFishingNotice = canShowNotice && noticeTimeLeft > 0f && (m_FishingNoticeShown || noticeTimeLeft >= 0.7f);
+            if (canShowNotice && !showFishingNotice && now >= m_GeneralNoticeUntil && m_Toasts.Count > 0)
+            {
+                m_GeneralNotice = m_Toasts.Dequeue();
+                m_GeneralNoticeUntil = now + 2.5f;
+            }
+            bool showGeneralNotice = canShowNotice && !showFishingNotice && now < m_GeneralNoticeUntil;
+
+            if (showFishingNotice)
+            {
+                m_FishingNoticeShown = true;
+                bool displayed = !fighting && m_ActionSticker.ShowFeedback(notice.Icon);
+                if (fighting) m_ActionSticker.ShowAction(FishingAction.None);
+                hint = displayed ? notice.Caption : notice.Fallback;
+            }
+            else if (showGeneralNotice)
+            {
+                m_ActionSticker.ShowAction(FishingAction.None);
+                hint = m_GeneralNotice;
+            }
+            else
+            {
+                bool hasCue = action != FishingAction.None || feedback != FishingFeedback.None;
+                bool immediate = urgent || feedback == FishingFeedback.FishOut;
+                bool ready = hasCue && (immediate || m_RoutineCueAdmitted || (now - m_CueSince >= CueSettleTime && now >= m_NextRoutineCue));
+                if (ready && !immediate && !m_RoutineCueAdmitted)
+                {
+                    m_RoutineCueAdmitted = true;
+                    m_NextRoutineCue = now + RoutineCueInterval;
+                }
+
+                if (!ready) m_ActionSticker.ShowAction(FishingAction.None);
+                else
+                {
+                    bool displayed = feedback == FishingFeedback.None
+                        ? m_ActionSticker.ShowAction(action, mirror)
+                        : m_ActionSticker.ShowFeedback(feedback);
+                    if (displayed && feedback == FishingFeedback.FishOut) hint = "";
+                    if (displayed && feedback == FishingFeedback.Waiting)
+                        hint = Loc.T("Grip the crank to twitch the lure or reel in", "握住摇把可抖动鱼饵或收线");
+                }
+            }
+
+            if (hint != m_HintSrc) { m_HintSrc = hint; m_Hint.text = Wrap(hint, 46); }
+        }
 
         /// <summary>Word-wraps plain text (TextMesh has no wrapping) at about <paramref name="width"/> characters.</summary>
         static string Wrap(string text, int width) => Loc.Wrap(text, width);
 
+        void BuildCatchCard()
+        {
+            m_CardRoot = new GameObject("CatchCard").transform;
+            m_CardRoot.SetParent(transform, false);
+            OceanSticker.Frame("Card", m_CardRoot, Vector2.zero, 0.42f, 0.17f, 0.03f, OceanSticker.Cream, 0.009f, 0);
+            var sticker = FishingStateSticker.Create(m_CardRoot, new Vector3(-0.118f, 0f, -0.002f), 0.17f, 8);
+            sticker.ShowFeedback(FishingFeedback.FishOut);
+            m_CardName = MakeText("FishName", m_CardRoot, new Vector3(0.07f, 0.033f, 0), 0.0056f, TextAnchor.MiddleCenter, OceanSticker.Ink);
+            m_CardBadge = new RarityBadge(m_CardRoot, m_Font, 0.0026f);
+            m_CardBadge.Root.localPosition = new Vector3(0.07f, -0.009f, -0.001f);
+            OceanSticker.Frame("Reward", m_CardRoot, new Vector2(0.07f, -0.049f), 0.214f, 0.035f, 0.0175f, OceanSticker.Coral, 0.003f, 5);
+            m_CardCoins = MakeText("Coins", m_CardRoot, new Vector3(0.07f, -0.049f, 0), 0.004f, TextAnchor.MiddleCenter, OceanSticker.Ink);
+
+            m_CardDiscovery = new GameObject("FirstDiscovery").transform;
+            m_CardDiscovery.SetParent(m_CardRoot, false);
+            var titlePos = new Vector2(0.05f, 0.106f);
+            OceanSticker.Frame("New", m_CardDiscovery, titlePos, 0.178f, 0.043f, 0.019f, OceanSticker.Yellow, 0.006f, 5);
+            MakeText("NewLabel", m_CardDiscovery, titlePos, 0.0045f, TextAnchor.MiddleCenter, OceanSticker.Ink).text =
+                Loc.T("New!", "新发现！");
+            var promptPos = new Vector2(0f, -0.112f);
+            OceanSticker.Frame("Log", m_CardDiscovery, promptPos, 0.188f, 0.034f, 0.017f, OceanSticker.Mint, 0.004f, 5);
+            MakeText("LogLabel", m_CardDiscovery, promptPos, 0.0031f, TextAnchor.MiddleCenter, OceanSticker.Ink).text =
+                Loc.T("Y · Fish Log", "Y · 查看图鉴");
+            m_CardRoot.gameObject.SetActive(false);
+        }
+
+        void SetCatchCardContent(FishSpecies sp, bool firstDiscovery)
+        {
+            m_CardName.text = sp.displayName;
+            m_CardName.characterSize = 0.0056f;
+            float width = m_CardName.GetComponent<MeshRenderer>().localBounds.size.x;
+            if (width > 0.222f) m_CardName.characterSize *= 0.222f / width;
+            m_CardCoins.text = Loc.T($"+{sp.coins} coins", $"+{sp.coins} 金币");
+            m_CardBadge.Set(sp.rarity);
+            m_CardDiscovery.gameObject.SetActive(firstDiscovery);
+        }
+
         void ShowCatchCard(FishAgent fish)
         {
             var sp = fish.Species;
-            int count = collection.Data.Count(sp.id);
-            m_CardBadge.Set(sp.rarity);
-            m_Card.richText = true;
-            m_Card.text = $"{(count == 1 ? Loc.T("<color=#FFD54A>NEW!</color>\n", "<color=#FFD54A>新发现！</color>\n") : "")}<size=90>{sp.displayName}</size>\n" +
-                          $"<color=#FFE08A>{Loc.T($"+{sp.coins} coins", $"+{sp.coins} 金币")}</color>\n<size=40>{Wrap(sp.description, CardWrap)}</size>" +
-                          (count == 1 ? $"\n<size=40><color=#9FD3FF>{Wrap(Loc.T("New in your Fish Log! Press left Y", "已记入图鉴！按左手 Y 键查看"), CardWrap)}</color></size>" : "");
-            m_CardTimer = 4f;
             m_CardRoot.gameObject.SetActive(true);
+            SetCatchCardContent(sp, collection.Data.Count(sp.id) == 1);
+            m_CardTimer = 4f;
             Vector3 fwd = head.transform.forward.Flat();
             m_CardRoot.position = head.transform.position + fwd * 0.75f + Vector3.up * 0.05f;
             m_CardRoot.rotation = Quaternion.LookRotation(fwd);
@@ -243,18 +363,7 @@ namespace UpsideDownFishing
                 m_HintRoot.rotation = Quaternion.Slerp(m_HintRoot.rotation, Quaternion.LookRotation(m_HintRoot.position - eye, h.up), Time.deltaTime * 5f);
             }
 
-            string roomMsg = room.CurrentStatus == RoomUnderstanding.Status.Ready ? "" : room.StatusMessage;
-            string carryHint = carrier != null ? carrier.Hint : "";
-            string hint = !string.IsNullOrEmpty(roomMsg) ? roomMsg : !string.IsNullOrEmpty(carryHint) ? carryHint : rod.Hint;
-            if (hint != m_HintSrc) { m_HintSrc = hint; m_Hint.text = Wrap(hint, 46); }
-
-            // toasts
-            if (m_ToastTimer > 0f) m_ToastTimer -= Time.deltaTime;
-            if (m_ToastTimer <= 0f)
-            {
-                if (m_Toasts.Count > 0) { m_Toast.text = Wrap(m_Toasts.Dequeue(), 40); m_ToastTimer = 2.5f; }
-                else if (m_Toast.text.Length > 0) m_Toast.text = "";
-            }
+            UpdateHints(Time.unscaledTime);
 
             // catch card pop
             if (m_CardTimer > 0)
@@ -283,63 +392,10 @@ namespace UpsideDownFishing
 
         void UpdateTankGaze(float dt)
         {
-            Transform h = head.transform;
-            bool usable = aquarium != null && aquarium.Tank != null && aquarium.FishCount > 0 && !m_BookOpen
-                          && rod.CurrentState != FishingRod.State.Fighting && (carrier == null || carrier.Held == null)
-                          && Vector3.Distance(h.position, aquarium.Tank.position) < 3f;
-            TankFish best = null;
-            if (usable)
-            {
-                // the fish closest to the gaze (relative to its own tolerance); the current one is sticky
-                float bestScore = 1f;
-                foreach (var tf in aquarium.Fish)
-                {
-                    if (tf == null || !tf.Grabbable) continue;
-                    Vector3 c = tf.transform.position;
-                    float score = GazeProvider.AngleTo(c) / GazeProvider.ToleranceFor(c, tf.Length * 0.5f);
-                    if (tf == m_TankFocus) score /= 1.4f;
-                    if (score < bestScore) { bestScore = score; best = tf; }
-                }
-            }
-            if (best != null && best != m_TankFocus)
-            {
-                // gaze moved to another fish: start over with that one
-                m_TankFocus = best;
-                m_TankFocusTime = 0f;
-                m_TankDwell.Reset();
-            }
-            bool looking = m_TankFocus != null && best == m_TankFocus;
-            // noticed after 0.35 s; a glance away of under 0.5 s doesn't break it
-            bool watching = m_TankFocus != null && m_TankDwell.Update(looking, dt, 0.35f, 0.5f);
-            if (looking) m_TankFocusTime += dt;
-            if (watching) m_TankFocus.Watch(h.position);
-            else if (!looking) { m_TankFocus = null; m_TankFocusTime = 0f; }
-
-            // name card after a longer look
-            bool card = watching && m_TankFocusTime > 0.8f;
-            m_TankCardShow = Mathf.MoveTowards(m_TankCardShow, card ? 1f : 0f, dt * (card ? 6f : 4f));
-            bool cardActive = m_TankCardShow > 0.01f && m_TankFocus != null;
-            if (m_TankCardRoot.gameObject.activeSelf != cardActive) m_TankCardRoot.gameObject.SetActive(cardActive);
-            if (!cardActive) return;
-
-            var f = m_TankFocus;
-            var sp = f.Species;
-            int n = collection.Data.Count(sp.id);
-            if (sp.id != m_TankCardSpeciesId || n != m_TankCardCount)
-            {
-                m_TankCardSpeciesId = sp.id;
-                m_TankCardCount = n;
-                m_TankBadge.Set(sp.rarity);
-                SetText(m_TankCard, $"<size=80><b>{sp.displayName}</b></size>\n{Loc.T("Caught", "已钓到")} x{n}");
-            }
-            // just above the fish, pulled toward the viewer so it sits in front of the glass
-            Vector3 fp = f.transform.position;
-            Vector3 toEye = (h.position - fp).normalized;
-            Vector3 target = fp + toEye * 0.28f + Vector3.up * (f.Length * 0.4f + 0.07f);
-            m_TankCardRoot.position = m_TankCardShow < 0.05f ? target : Vector3.Lerp(m_TankCardRoot.position, target, 1f - Mathf.Exp(-dt * 8f));
-            m_TankCardRoot.rotation = Quaternion.LookRotation(m_TankCardRoot.position - h.position, Vector3.up);
-            float s = Mathf.SmoothStep(0f, 1f, m_TankCardShow);
-            m_TankCardRoot.localScale = Vector3.one * Mathf.Max(0.01f, s * Vector3.Distance(h.position, m_TankCardRoot.position) * 0.9f);
+            var state = rod.CurrentState;
+            bool usable = !m_BookOpen && !rod.inputLocked && (carrier == null || carrier.Held == null)
+                && state != FishingRod.State.Charging && state != FishingRod.State.Bite && state != FishingRod.State.Fighting;
+            m_TankNameplate.Tick(head, aquarium, usable, dt);
         }
     }
 }

@@ -133,15 +133,43 @@ namespace UpsideDownFishing
                 hudGo.SetActive(true);
                 rod.inputLocked = false;
             }
+            bool languageOpen = false;
+            RoomUnderstanding.RoomPrompt? pendingRoomPrompt = null;
             void AskLanguage()
             {
                 if (hud != null) { Destroy(hud.gameObject); hud = null; }
                 rod.inputLocked = true;   // no casting while the window is up
+                languageOpen = true;
                 var win = Make<LanguageWindow>("LanguageWindow");
                 win.head = m_Head;
                 win.sfx = sfx;
-                win.Done += BuildHud;
+                win.Done += () =>
+                {
+                    languageOpen = false;
+                    BuildHud();
+                    if (pendingRoomPrompt.HasValue) { var p = pendingRoomPrompt.Value; pendingRoomPrompt = null; AskRoom(p); }
+                };
             }
+            // room scan prompt (device): explain before the system scan, or offer scan / simulated room when none is usable
+            void AskRoom(RoomUnderstanding.RoomPrompt prompt)
+            {
+                if (languageOpen) { pendingRoomPrompt = prompt; return; }   // after the language window
+                if (m_RoomWindow != null) m_RoomWindow.Dismiss();
+                rod.inputLocked = true;
+                var win = Make<RoomScanWindow>("RoomScanWindow");
+                win.head = m_Head;
+                win.sfx = sfx;
+                win.mode = prompt;
+                m_RoomWindow = win;
+                win.Done += scan =>
+                {
+                    m_RoomWindow = null;
+                    rod.inputLocked = hud == null;
+                    if (scan) m_Room.BeginRoomScan();
+                    else m_Room.KeepSimulatedRoom();
+                };
+            }
+            m_Room.PromptNeeded += AskRoom;
             if (showLanguageWindow) AskLanguage();
             else BuildHud();
 
@@ -159,9 +187,19 @@ namespace UpsideDownFishing
             return go.AddComponent<T>();
         }
 
+        RoomScanWindow m_RoomWindow;
+
         void OnRoomReady(RoomModel room)
         {
-            m_Water.Build(room);
+            // a real room arrived (e.g. left X rescan) while the room window was up: it no longer applies
+            if (room.fromSceneCapture && m_RoomWindow != null)
+            {
+                m_RoomWindow.Dismiss();
+                m_RoomWindow = null;
+                var rod = FindAnyObjectByType<FishingRod>();
+                if (rod != null && FindAnyObjectByType<GameHUD>() != null) rod.inputLocked = false;
+            }
+            m_Water.Build(room, m_Head.transform);
             m_Geometry.Build(room);
             m_School.Init(m_Water);
             m_Decor.Init(room);

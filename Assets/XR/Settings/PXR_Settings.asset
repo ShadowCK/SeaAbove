@@ -16,5 +16,6 @@ MonoBehaviour:
   stereoRenderingModeAndroid: 1
   systemDisplayFrequency: 0
   optimizeBufferDiscards: 1
-  enableAppSpaceWarp: 0
-  systemSplashScreen: {fileID: 0}
+  reprojectionMode: 0
+  legacyEnableAppSpaceWarp: 0
+  systemSplashScreen: {fileID: 2800000, guid: 2babd3493d01df447a6cda6c93980829, type: 3}
