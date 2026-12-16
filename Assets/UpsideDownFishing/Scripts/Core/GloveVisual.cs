@@ -80,6 +80,7 @@ namespace UpsideDownFishing
             m_Filter = GetComponent<MeshFilter>();
             m_Renderer = GetComponent<MeshRenderer>();
             m_Renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            m_Renderer.receiveShadows = false;
         }
 
         void Update()

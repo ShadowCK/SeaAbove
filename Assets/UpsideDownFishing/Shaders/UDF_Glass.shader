@@ -47,6 +47,7 @@ Shader "UDF/Glass"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.positionWS = TransformObjectToWorld(v.positionOS.xyz);
                 o.positionCS = TransformWorldToHClip(o.positionWS);
@@ -57,27 +58,34 @@ Shader "UDF/Glass"
 
             half4 frag (Varyings i, bool front : SV_IsFrontFace) : SV_Target
             {
-                float3 n = normalize(i.normalWS) * (front ? 1 : -1);
-                float3 V = normalize(GetCameraPositionWS() - i.positionWS);
-                float ndv = saturate(dot(n, V));
-                float fres = pow(1.0 - ndv, 4.0);
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                half3 n = (half3)normalize(i.normalWS) * (front ? 1.0h : -1.0h);
+                half3 V = (half3)normalize(GetCameraPositionWS() - i.positionWS);
+                half ndv = saturate(dot(n, V));
+                half f1 = 1.0h - ndv;
+                half f2 = f1 * f1;
+                half fres = f2 * f2;
 
                 // fake environment: two soft "window" streaks + brighter upper hemisphere
-                float3 R = reflect(-V, n);
-                float streak = smoothstep(0.08, 0.0, abs(frac(R.x * 1.3 + R.z * 0.7 + 0.15) - 0.5) - 0.32)
-                             + 0.6 * smoothstep(0.04, 0.0, abs(frac(R.x * 2.1 - R.z * 0.4 + 0.6) - 0.5) - 0.44);
-                streak *= saturate(R.y * 1.5 + 0.6) * _Streaks;
-                float sky = saturate(R.y * 0.5 + 0.5);
+                half3 R = reflect(-V, n);
+                half streak = smoothstep(0.08h, 0.0h, abs(frac(R.x * 1.3h + R.z * 0.7h + 0.15h) - 0.5h) - 0.32h)
+                            + 0.6h * smoothstep(0.04h, 0.0h, abs(frac(R.x * 2.1h - R.z * 0.4h + 0.6h) - 0.5h) - 0.44h);
+                streak *= saturate(R.y * 1.5h + 0.6h) * _Streaks;
+                half sky = saturate(R.y * 0.5h + 0.5h);
 
-                float2 e = min(i.uv, 1.0 - i.uv);
-                float edge = 1.0 - smoothstep(0.0, _EdgeWidth, min(e.x, e.y));
+                half2 uv = (half2)i.uv;
+                half2 e = min(uv, 1.0h - uv);
+                half edge = 1.0h - smoothstep(0.0h, _EdgeWidth, min(e.x, e.y));
 
-                half3 col = _Tint.rgb * (0.7 + 0.3 * sky) + streak;
-                half a = _BaseAlpha + _FresnelAlpha * fres + streak * 0.35 + edge * 0.55;
+                half3 col = _Tint.rgb * (0.7h + 0.3h * sky) + streak;
+                half a = _BaseAlpha + _FresnelAlpha * fres + streak * 0.35h + edge * 0.55h;
                 // highlight (fish over the tank): pulsing golden rim on the glass
-                float pulse = 0.6 + 0.4 * sin(_Time.y * 6.0);
-                col = lerp(col, _HighlightColor.rgb, _Highlight * (edge * 0.9 + 0.15) * pulse);
-                a += _Highlight * (edge * 0.4 + 0.08) * pulse;
+                if (_Highlight > 0.001h)
+                {
+                    half pulse = 0.6h + 0.4h * (half)sin(_Time.y * 6.0);
+                    col = lerp(col, _HighlightColor.rgb, _Highlight * (edge * 0.9h + 0.15h) * pulse);
+                    a += _Highlight * (edge * 0.4h + 0.08h) * pulse;
+                }
                 return half4(col, saturate(a));
             }
             ENDHLSL

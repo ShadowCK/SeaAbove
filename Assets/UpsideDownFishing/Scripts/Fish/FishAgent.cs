@@ -36,6 +36,11 @@ namespace UpsideDownFishing
         float m_EscapeUntil;
         float m_PeckClock, m_PeckInterval;
         bool m_Faked;
+        int m_InstanceId;
+        Material m_InstanceMat;
+
+        void Awake() => m_InstanceId = GetInstanceID();
+        void OnDestroy() { if (m_InstanceMat != null) Destroy(m_InstanceMat); }
 
         public const int RoomLayer = 30;
 
@@ -55,7 +60,8 @@ namespace UpsideDownFishing
             float r0 = Random.value;
             transform.position = new Vector3(p.x, Mathf.Lerp(WaterMinY, WaterMaxY, r0 * r0), p.y);
             transform.rotation = Quaternion.LookRotation(Random.onUnitSphere.Flat(), m_UpVector);
-            GetComponent<MeshRenderer>().material.SetFloat("_SwimPhase", Random.value * 10f);
+            m_InstanceMat = GetComponent<MeshRenderer>().material;
+            m_InstanceMat.SetFloat("_SwimPhase", Random.value * 10f);
             PickWaterTarget();
             SetState(State.Swimming);
         }
@@ -302,10 +308,10 @@ namespace UpsideDownFishing
             if (m_Head != null)
             {
                 Vector3 away = transform.position - m_Head.position;
-                if (away.magnitude < 0.5f) desired += away.normalized * 2f;
+                if (away.sqrMagnitude < 0.25f) desired += away.normalized * 2f;
             }
             FaceDir(desired, 1.5f);
-            float bob = Mathf.Sin(Time.time * 1.3f + GetInstanceID()) * 0.03f;
+            float bob = Mathf.Sin(Time.time * 1.3f + m_InstanceId) * 0.03f;
             transform.position += (transform.forward * m_Speed + Vector3.up * bob) * Time.deltaTime;
             var pos = transform.position;
             pos.y = Mathf.Clamp(pos.y, m_Room.floorY + 0.3f, m_Room.ceilingY - 0.3f);

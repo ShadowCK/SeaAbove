@@ -1,5 +1,8 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
 
@@ -9,6 +12,8 @@ namespace UpsideDownFishing.EditorTools
     public static class UDFBuild
     {
         public const string ApkPath = "Builds/Android/SeaAbove.apk";
+        public const string BundleVersion = "0.3.0";
+        public const int BundleVersionCode = 3;
 
         [MenuItem("UpsideDownFishing/Build Android APK (Development)", priority = 20)]
         public static void BuildDevelopmentMenu() => Build(true);
@@ -30,28 +35,72 @@ namespace UpsideDownFishing.EditorTools
 
         public static BuildResult Build(bool development)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ApkPath));
+            EnforceBuildSettings();
+
+            string apkDir = Path.GetDirectoryName(ApkPath);
+            if (!string.IsNullOrEmpty(apkDir))
+                Directory.CreateDirectory(apkDir);
+
+            string prevKeystoreName = PlayerSettings.Android.keystoreName;
+            string prevKeyaliasName = PlayerSettings.Android.keyaliasName;
+
             if (development)
-                PlayerSettings.Android.useCustomKeystore = false; // debug key: no passwords needed
-            else if (!ApplyReleaseSigning())
-                return BuildResult.Failed;
-            var opts = new BuildPlayerOptions
             {
-                scenes = new[] { UDFProjectSetup.MainScene },
-                locationPathName = ApkPath,
-                target = BuildTarget.Android,
-                targetGroup = BuildTargetGroup.Android,
-                options = development ? BuildOptions.Development : BuildOptions.None,
-            };
-            var report = BuildPipeline.BuildPlayer(opts);
+                PlayerSettings.Android.useCustomKeystore = false; // debug key: no passwords needed
+            }
+            else if (!ApplyReleaseSigning())
+            {
+                return BuildResult.Failed;
+            }
+
+            BuildReport report;
+            try
+            {
+                var opts = new BuildPlayerOptions
+                {
+                    scenes = new[] { UDFProjectSetup.MainScene },
+                    locationPathName = ApkPath,
+                    target = BuildTarget.Android,
+                    targetGroup = BuildTargetGroup.Android,
+                    options = development ? BuildOptions.Development : BuildOptions.None,
+                };
+                report = BuildPipeline.BuildPlayer(opts);
+            }
+            finally
+            {
+                // Always clear signing credentials and reset custom keystore flag so secrets never leak into ProjectSettings.asset.
+                PlayerSettings.Android.keystorePass = string.Empty;
+                PlayerSettings.Android.keyaliasPass = string.Empty;
+                PlayerSettings.Android.useCustomKeystore = false;
+                PlayerSettings.Android.keystoreName = prevKeystoreName;
+                PlayerSettings.Android.keyaliasName = prevKeyaliasName;
+                AssetDatabase.SaveAssets();
+            }
+
             var s = report.summary;
             string msg = $"{s.result} errors={s.totalErrors} warnings={s.totalWarnings} time={s.totalTime} size={s.totalSize / (1024 * 1024)}MB path={Path.GetFullPath(ApkPath)}";
             Debug.Log("[UDFBuild] " + msg);
+            Directory.CreateDirectory("Logs");
             File.WriteAllText("Logs/udf_build.txt", msg);
             return s.result;
         }
 
-        /// <summary>Loads the release key from Keystore/signing.properties (git-ignored; passwords are never stored in ProjectSettings).</summary>
+        /// <summary>Hard-enforces release splash policy, versioning, ARM64 IL2CPP, and Android adaptive/legacy icon bindings.</summary>
+        public static void EnforceBuildSettings()
+        {
+            // Keep Unity splash disabled even if PICO Portal or template settings attempt to re-enable it.
+            PlayerSettings.SplashScreen.show = false;
+            PlayerSettings.SplashScreen.showUnityLogo = false;
+
+            PlayerSettings.bundleVersion = BundleVersion;
+            PlayerSettings.Android.bundleVersionCode = BundleVersionCode;
+            PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+            PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
+
+            UDFAppIconSetup.EnsureAdaptiveIcons();
+        }
+
+        /// <summary>Loads the release key from Keystore/signing.properties (git-ignored; passwords are never logged or stored in ProjectSettings).</summary>
         static bool ApplyReleaseSigning()
         {
             const string propsPath = "Keystore/signing.properties";
@@ -60,17 +109,42 @@ namespace UpsideDownFishing.EditorTools
                 Debug.LogError($"[UDFBuild] Release signing file not found: {propsPath}");
                 return false;
             }
-            var p = new System.Collections.Generic.Dictionary<string, string>();
-            foreach (var line in File.ReadAllLines(propsPath))
+
+            var p = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rawLine in File.ReadAllLines(propsPath))
             {
+                string line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line) || line.StartsWith("#"))
+                    continue;
                 int i = line.IndexOf('=');
-                if (i > 0) p[line.Substring(0, i).Trim()] = line.Substring(i + 1).Trim();
+                if (i > 0)
+                    p[line.Substring(0, i).Trim()] = line.Substring(i + 1).Trim();
             }
+
+            if (!p.TryGetValue("keystore", out string keystore) ||
+                !p.TryGetValue("storepass", out string storepass) ||
+                !p.TryGetValue("alias", out string alias) ||
+                !p.TryGetValue("keypass", out string keypass) ||
+                string.IsNullOrWhiteSpace(keystore) ||
+                string.IsNullOrWhiteSpace(storepass) ||
+                string.IsNullOrWhiteSpace(alias) ||
+                string.IsNullOrWhiteSpace(keypass))
+            {
+                Debug.LogError("[UDFBuild] Keystore/signing.properties is missing one or more required keys (keystore, storepass, alias, keypass).");
+                return false;
+            }
+
+            if (!File.Exists(keystore))
+            {
+                Debug.LogError($"[UDFBuild] Release keystore file not found at '{keystore}'.");
+                return false;
+            }
+
             PlayerSettings.Android.useCustomKeystore = true;
-            PlayerSettings.Android.keystoreName = p["keystore"];
-            PlayerSettings.Android.keystorePass = p["storepass"];
-            PlayerSettings.Android.keyaliasName = p["alias"];
-            PlayerSettings.Android.keyaliasPass = p["keypass"];
+            PlayerSettings.Android.keystoreName = keystore;
+            PlayerSettings.Android.keystorePass = storepass;
+            PlayerSettings.Android.keyaliasName = alias;
+            PlayerSettings.Android.keyaliasPass = keypass;
             return true;
         }
     }

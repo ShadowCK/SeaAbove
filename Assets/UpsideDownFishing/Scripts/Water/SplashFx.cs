@@ -23,7 +23,7 @@ namespace UpsideDownFishing
             root.SetParent(water.transform.parent, false);
             s_Drops = Make(root, "Drops", UDFAssets.Glow_(new Color(0.85f, 0.97f, 1f), 0.6f), 500, true);
             s_Mist = Make(root, "Mist", UDFAssets.Glow_(new Color(0.9f, 1f, 1f), 1f), 80, false);
-            s_Bubbles = Make(root, "Bubbles", UDFAssets.New(UDFAssets.Bubble), 120, false);
+            s_Bubbles = Make(root, "Bubbles", UDFAssets.Base(UDFAssets.Bubble), 120, false);
         }
 
         static ParticleSystem Make(Transform parent, string name, Material mat, int max, bool stretch)
@@ -40,13 +40,17 @@ namespace UpsideDownFishing
             var shape = ps.shape; shape.enabled = false;
             var r = go.GetComponent<ParticleSystemRenderer>();
             r.sharedMaterial = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
             if (stretch) { r.renderMode = ParticleSystemRenderMode.Stretch; r.velocityScale = 0.05f; r.lengthScale = 1.5f; }
             var col = ps.colorOverLifetime; col.enabled = true;
             var g = new Gradient();
             g.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
                       new[] { new GradientAlphaKey(1, 0), new GradientAlphaKey(1, 0.7f), new GradientAlphaKey(0, 1) });
             col.color = g;
-            go.AddComponent<BubbleClipper>().mode = BubbleClipper.Mode.ReturnToSurface;
+            var clip = go.AddComponent<BubbleClipper>();
+            clip.water = s_Water;
+            clip.mode = BubbleClipper.Mode.ReturnToSurface;
             ps.Play();
             return ps;
         }

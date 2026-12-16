@@ -83,54 +83,79 @@ Shader "UDF/CeilingWater"
                 float4 positionCS : SV_POSITION;
                 float3 positionWS : TEXCOORD0;
                 float2 uv : TEXCOORD1;
-                float height : TEXCOORD2;
-                float2 wallDir : TEXCOORD3;
+                half height : TEXCOORD2;
+                half2 wallDir : TEXCOORD3;
+                float4 waveBase : TEXCOORD4;   // xy = Dir(_WaveDir), z = k0, w = w0 (constant per draw)
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
             static const float kGravity = 9.81;
 
-            void AddWave(float2 xz, float2 dir, float wavelength, float amp, float t, inout float h, inout float2 grad)
+            float2 Rot2D(float2 d0, float c, float s)
             {
-                float k = 6.2831853 / wavelength;
-                float w = sqrt(kGravity * k) * _WaveTimeScale;
+                return float2(d0.x * c - d0.y * s, d0.x * s + d0.y * c);
+            }
+
+            void AddWaveH(float2 xz, float2 dir, float k, float w, float amp, float t, inout float h)
+            {
                 float ph = k * dot(dir, xz) - w * t;
-                float e = exp(_Choppiness * (sin(ph) - 1.0));
-                h += amp * e;
-                grad += amp * e * _Choppiness * cos(ph) * k * dir;
+                h += amp * exp(_Choppiness * (sin(ph) - 1.0));
             }
 
-            float2 Dir(float deg) { float r = radians(deg); return float2(cos(r), sin(r)); }
-
-            void Waves(float2 xz, float t, out float h, out float2 grad)
+            void AddWaveGrad(float2 xz, float2 dir, float k, float w, float amp, float t, inout half2 grad)
             {
-                h = 0; grad = 0;
-                float L = _WaveLength, A = _WaveHeight, d = _WaveDir;
-                AddWave(xz, Dir(d),        L,        A,        t, h, grad);
-                AddWave(xz, Dir(d + 38),   L * 0.61, A * 0.55, t, h, grad);
-                AddWave(xz, Dir(d - 47),   L * 0.43, A * 0.38, t, h, grad);
-                AddWave(xz, Dir(d + 101),  L * 0.29, A * 0.22, t, h, grad);
-                AddWave(xz, Dir(d - 152),  L * 0.19, A * 0.13, t, h, grad);
+                float ph = k * dot(dir, xz) - w * t;
+                float s, c;
+                sincos(ph, s, c);
+                half e = (half)exp(_Choppiness * (s - 1.0));
+                grad += (half)(amp * _Choppiness * k * c) * e * (half2)dir;
             }
 
-            void Ripples(float2 xz, float t, out float h, out float2 grad)
+            float WavesHeight(float2 xz, float2 d0, float k0, float w0, float t)
             {
-                h = 0; grad = 0;
+                float h = 0.0, A = _WaveHeight;
+                AddWaveH(xz, d0,                                       k0,             w0,             A,        t, h);
+                AddWaveH(xz, Rot2D(d0,  0.78801075,  0.61566148),      k0 * 1.6393443, w0 * 1.2803688, A * 0.55, t, h);
+                AddWaveH(xz, Rot2D(d0,  0.68199836, -0.73135370),      k0 * 2.3255814, w0 * 1.5249857, A * 0.38, t, h);
+                AddWaveH(xz, Rot2D(d0, -0.19080900,  0.98162718),      k0 * 3.4482759, w0 * 1.8569534, A * 0.22, t, h);
+                AddWaveH(xz, Rot2D(d0, -0.88294759, -0.46947156),      k0 * 5.2631579, w0 * 2.2941573, A * 0.13, t, h);
+                return h;
+            }
+
+            half2 WavesGrad(float2 xz, float2 d0, float k0, float w0, float t)
+            {
+                half2 grad = 0.0h;
+                float A = _WaveHeight;
+                AddWaveGrad(xz, d0,                                    k0,             w0,             A,        t, grad);
+                AddWaveGrad(xz, Rot2D(d0,  0.78801075,  0.61566148),   k0 * 1.6393443, w0 * 1.2803688, A * 0.55, t, grad);
+                AddWaveGrad(xz, Rot2D(d0,  0.68199836, -0.73135370),   k0 * 2.3255814, w0 * 1.5249857, A * 0.38, t, grad);
+                AddWaveGrad(xz, Rot2D(d0, -0.19080900,  0.98162718),   k0 * 3.4482759, w0 * 1.8569534, A * 0.22, t, grad);
+                AddWaveGrad(xz, Rot2D(d0, -0.88294759, -0.46947156),   k0 * 5.2631579, w0 * 2.2941573, A * 0.13, t, grad);
+                return grad;
+            }
+
+            half2 RipplesGrad(float2 xz, float t)
+            {
+                half2 grad = 0.0h;
                 [unroll] for (int i = 0; i < 4; i++)
                 {
                     float age = t - _UDF_Ripples[i].w;
-                    if (age > 0 && age < 3.0)
+                    if (age > 0.0 && age < 3.0)
                     {
                         float2 dv = xz - _UDF_Ripples[i].xz;
                         float d = length(dv) + 1e-4;
                         float x = d - age * _RippleSpeed;
-                        float env = exp(-x * x * 60.0) * exp(-age * 1.3) / (1.0 + d * 4.0);
-                        float k = 55.0;
-                        float s = sin(x * k), c = cos(x * k);
-                        h += _RippleHeight * env * s;
-                        grad += _RippleHeight * env * (k * c - 120.0 * x * s) * (dv / d);
+                        if (abs(x) < 0.45)
+                        {
+                            float env = exp(-x * x * 60.0) * exp(-age * 1.3) / (1.0 + d * 4.0);
+                            float k = 55.0;
+                            float s, c;
+                            sincos(x * k, s, c);
+                            grad += (half2)((_RippleHeight * env * (k * c - 120.0 * x * s)) * (dv / d));
+                        }
                     }
                 }
+                return grad;
             }
 
             // rounded lip: drop * (1 - e/w)^2 near the wall, with slow rolling swell along it
@@ -138,6 +163,7 @@ Shader "UDF/CeilingWater"
             {
                 float w = max(_RimWidth, 0.01);
                 float u = saturate(1.0 - edge / w);
+                if (u <= 0.0) { dHdEdge = 0.0; return 0.0; }
                 float swell = 1.0 + 0.22 * sin(dot(xz, float2(4.1, 3.3)) + t * 1.7) * sin(dot(xz, float2(-2.3, 5.2)) - t * 1.1);
                 dHdEdge = -2.0 * _RimDrop * swell * u / w;
                 return _RimDrop * swell * u * u;
@@ -147,11 +173,17 @@ Shader "UDF/CeilingWater"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 float3 ws = TransformObjectToWorld(v.positionOS.xyz);
                 float t = _Time.y;
-                float h; float2 g;
-                Waves(ws.xz, t, h, g);
+                float r = radians(_WaveDir);
+                float ds, dc;
+                sincos(r, ds, dc);
+                float2 d0 = float2(dc, ds);
+                float k0 = 6.2831853 / max(_WaveLength, 1e-4);
+                float w0 = sqrt(kGravity * k0) * _WaveTimeScale;
+                float h = WavesHeight(ws.xz, d0, k0, w0, t);
                 float pin = smoothstep(0.0, 0.2, v.uv.y);
                 float dR;
                 float rim = RimHeight(v.uv.y, ws.xz, t, dR);
@@ -160,16 +192,18 @@ Shader "UDF/CeilingWater"
                 o.positionWS = ws;
                 o.positionCS = TransformWorldToHClip(ws);
                 o.uv = v.uv;
-                o.height = (h - _WaveHeight * 0.5) * pin;
-                o.wallDir = v.wallDir;
+                o.height = (half)((h - _WaveHeight * 0.5) * pin);
+                o.wallDir = (half2)v.wallDir;
+                o.waveBase = float4(d0, k0, w0);
                 return o;
             }
 
-            float hash12(float2 p) { float3 p3 = frac(float3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return frac((p3.x + p3.y) * p3.z); }
-            float vnoise(float2 p)
+            half hash12(float2 p) { float3 p3 = frac(float3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return (half)frac((p3.x + p3.y) * p3.z); }
+            half vnoise(float2 p)
             {
-                float2 i = floor(p), f = frac(p);
-                float2 u = f * f * (3 - 2 * f);
+                float2 i = floor(p);
+                half2 f = (half2)frac(p);
+                half2 u = f * f * (3.0h - 2.0h * f);
                 return lerp(lerp(hash12(i), hash12(i + float2(1, 0)), u.x), lerp(hash12(i + float2(0, 1)), hash12(i + 1), u.x), u.y);
             }
 
@@ -177,106 +211,151 @@ Shader "UDF/CeilingWater"
             // aliases once fp * f approaches 0.5 (Nyquist), which on a ceiling seen at 1-3 m and at grazing
             // angles turns fine detail into heavy stereo flicker. Each fine term fades out (to its average)
             // before it gets there.
-            float AAFade(float cyclesPerMetre, float fp) { return smoothstep(0.4, 0.12, fp * cyclesPerMetre); }
+            half AAFade(float cyclesPerMetre, float fp) { return (half)smoothstep(0.4, 0.12, fp * cyclesPerMetre); }
 
             half4 frag (Varyings i) : SV_Target
             {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
                 float t = _Time.y;
                 float2 xz = i.positionWS.xz;
                 float edge = i.uv.y;
-                float pin = smoothstep(0.0, 0.2, edge);
+                half pin = (half)smoothstep(0.0, 0.2, edge);
                 float2 dxz = abs(ddx(xz)) + abs(ddy(xz));
                 float fp = max(max(dxz.x, dxz.y), 1e-5);
 
                 // ---- normal: waves + ripples + capillaries + the rim lip
-                float h, hr; float2 g, gr;
-                Waves(xz, t, h, g);
-                Ripples(xz, t, hr, gr);
-                g = (g + gr * AAFade(9.0, fp)) * pin;
-                float2 d1 = Dir(_WaveDir + 70), d2 = Dir(_WaveDir - 20);
+                float2 d0 = i.waveBase.xy;
+                half2 g = WavesGrad(xz, d0, i.waveBase.z, i.waveBase.w, t);
+                half ripAA = AAFade(9.0, fp);
+                if (ripAA > 0.001h)
+                {
+                    g += RipplesGrad(xz, t) * ripAA;
+                }
+                g *= pin;
+                float2 d1 = Rot2D(d0, 0.34202014,  0.93969262);  // +70 deg
+                float2 d2 = Rot2D(d0, 0.93969262, -0.34202014);  // -20 deg
                 float p1 = dot(d1, xz) * 41.0 - t * 5.1, p2 = dot(d2, xz) * 67.0 - t * 6.7;
-                g += _DetailStrength * (cos(p1) * 0.006 * 41.0 * d1 * AAFade(6.5, fp) + cos(p2) * 0.0028 * 67.0 * d2 * AAFade(10.7, fp)) * 0.12;
-                g += _DetailStrength * (float2(vnoise(xz * 23 + t * 0.9), vnoise(xz * 23 - t * 0.8 + 17)) - 0.5) * 0.18 * AAFade(23.0, fp);
+                half detailStr = (half)_DetailStrength;
+                g += detailStr * ((half)cos(p1) * 0.246h * (half2)d1 * AAFade(6.5, fp) + (half)cos(p2) * 0.1876h * (half2)d2 * AAFade(10.7, fp)) * 0.12h;
+                half capNoiseFade = AAFade(23.0, fp) * detailStr;
+                UNITY_BRANCH if (capNoiseFade > 0.001h)
+                {
+                    g += (half2(vnoise(xz * 23.0 + t * 0.9), vnoise(xz * 23.0 - t * 0.8 + 17.0)) - 0.5h) * (0.18h * capNoiseFade);
+                }
                 float dR;
                 float rim = RimHeight(edge, xz, t, dR);
-                float2 wd = i.wallDir;
-                if (dot(wd, wd) > 0.01) g += normalize(wd) * (-dR);  // edge shrinks toward the wall
+                if (rim > 0.0)
+                {
+                    half2 wd = i.wallDir;
+                    if (dot(wd, wd) > 0.01h) g += normalize(wd) * (half)(-dR);  // edge shrinks toward the wall
+                }
 
-                float3 N = normalize(float3(-g.x, -1.0, -g.y));
-                float3 V = normalize(GetCameraPositionWS() - i.positionWS);
-                if (dot(N, V) < 0) N = -N;
-                float NdotV = saturate(dot(N, V));
-                float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
-                float grazing = 1.0 - NdotV;
+                half3 N = normalize(half3(-g.x, -1.0h, -g.y));
+                half3 V = (half3)normalize(GetCameraPositionWS() - i.positionWS);
+                if (dot(N, V) < 0.0h) N = -N;
+                half NdotV = saturate(dot(N, V));
+                half grazing = 1.0h - NdotV;
+                half g2 = grazing * grazing;
+                half fresnel = 0.02h + 0.98h * (g2 * g2 * grazing);
 
                 // ---- transmission: bright azure, deeper blue at grazing angles
-                half3 trans = lerp(_WaterTint.rgb, _DeepTint.rgb, smoothstep(0.15, 0.9, grazing));
+                half3 trans = lerp(_WaterTint.rgb, _DeepTint.rgb, smoothstep(0.15h, 0.9h, grazing));
 
                 // ---- sunlit refraction network: sharp bright lines bent by the surface slope
-                float3 netP = float3(xz.x + g.x * 0.35, 0, xz.y + g.y * 0.35);
-                // the network lines are thin (about 1/6 of a cell): fade toward their mean brightness when tiny
-                // (one network only: each UDF_Caustics call is two 9-cell Voronoi layers, and this shader covers the
-                // whole ceiling at full resolution; a second, finer network cost more than the GPU budget allows)
-                float net = lerp(0.15, UDF_Caustics(netP, _NetScale), AAFade(_NetScale * 6.0, fp));
-                trans += _ScatterColor.rgb * (net * 1.0 + 0.05) * _CausticNet * (1.0 - grazing * 0.6);
+                half netFade = AAFade(_NetScale * 6.0, fp);
+                half net = 0.15h;
+                UNITY_BRANCH if (netFade > 0.001h)
+                {
+                    float3 netP = float3(xz.x + g.x * 0.35, 0.0, xz.y + g.y * 0.35);
+                    net = lerp(0.15h, UDF_Caustics(netP, _NetScale), netFade);
+                }
+                trans += _ScatterColor.rgb * (net + 0.05h) * (half)_CausticNet * (1.0h - grazing * 0.6h);
 
                 // ---- sparkles: tiny bright glints where capillaries face the viewer
-                // (pixel-sized and moving: these flicker badly unless they are well resolved, so they only
-                // appear close up, and the glint sharpness is limited by how much the normal varies per pixel)
-                float spFade = AAFade(70.0, fp) * _Sparkle;
-                UNITY_BRANCH if (spFade > 0.001)
+                half spFade = AAFade(70.0, fp) * (half)_Sparkle;
+                UNITY_BRANCH if (spFade > 0.001h)
                 {
-                    float sp = vnoise(xz * 70.0 + g * 40.0 + t * 1.5) * vnoise(xz * 53.0 - t * 1.1);
-                    trans += _ScatterColor.rgb * smoothstep(0.55, 0.85, sp) * spFade;
+                    half sp = vnoise(xz * 70.0 + (float2)g * 40.0 + t * 1.5) * vnoise(xz * 53.0 - t * 1.1);
+                    trans += _ScatterColor.rgb * smoothstep(0.55h, 0.85h, sp) * spFade;
                 }
 
                 // ---- light through thin crests
-                float3 Ls = normalize(_SunDir.xyz);
-                float crest = saturate(i.height / max(_WaveHeight, 1e-4) + 0.4);
-                trans += _ScatterColor.rgb * pow(saturate(dot(V, -Ls) * 0.5 + 0.5), 3.0) * crest * _ScatterIntensity * 0.35;
+                half3 Ls = (half3)normalize(_SunDir.xyz);
+                half crest = saturate(i.height / (half)max(_WaveHeight, 1e-4) + 0.4h);
+                half backL = saturate(dot(V, -Ls) * 0.5h + 0.5h);
+                trans += _ScatterColor.rgb * (backL * backL * backL) * crest * (half)(_ScatterIntensity * 0.35);
 
                 // ---- reflection + glint
-                float3 R = reflect(-V, N);
-                half3 refl = _ReflectColor.rgb * lerp(0.7, 1.0, saturate(-R.y));
-                float3 Lg = normalize(_SpecDir.xyz);
-                float3 dN = abs(ddx(N)) + abs(ddy(N));
-                float nVar = dot(dN, dN);
-                float gloss = _Gloss / (1.0 + _Gloss * nVar);           // Toksvig-style: wider, dimmer glint
-                float spec = min(pow(saturate(dot(N, normalize(Lg + V))), gloss) * _SpecIntensity * sqrt(gloss / _Gloss), 0.8);
+                half3 R = reflect(-V, N);
+                half3 refl = _ReflectColor.rgb * lerp(0.7h, 1.0h, saturate(-R.y));
+                half3 Lg = (half3)normalize(_SpecDir.xyz);
+                half3 dN = abs(ddx(N)) + abs(ddy(N));
+                float nVar = dot((float3)dN, (float3)dN);
+                float safeGloss = max(_Gloss, 1e-4);
+                float gloss = safeGloss / (1.0 + safeGloss * nVar);     // Toksvig-style: wider, dimmer glint
+                half spec = (half)min(pow(max((float)dot(N, normalize(Lg + V)), 1e-4), gloss) * _SpecIntensity * sqrt(gloss / safeGloss), 0.8);
 
                 half3 col = lerp(trans, refl, fresnel) + spec;
-                half a = lerp(_WaterTint.a, _DeepTint.a, smoothstep(0.1, 0.9, grazing));
+                half a = lerp(_WaterTint.a, _DeepTint.a, smoothstep(0.1h, 0.9h, grazing));
                 a = max(a, fresnel);
-                a = saturate(a + spec * 0.3 + net * 0.15);
+                a = saturate(a + spec * 0.3h + net * 0.15h);
 
                 // ---- foam: rolling bands along the lip, broken by noise, plus fresh splashes
-                float n1 = vnoise(xz * 14 + t * 0.35), n2 = lerp(0.5, vnoise(xz * 41 - t * 0.6), AAFade(41.0, fp));
-                float foamNoise = n1 * 0.65 + n2 * 0.35;
-                float band = _FoamBand * (0.55 + 0.9 * n1);
-                float rolling = 0.5 + 0.5 * sin(edge * 55.0 - t * 2.6 + n1 * 6.0) * AAFade(8.8, fp);    // waves rolling into the wall
-                float foam = smoothstep(band, band * 0.2, edge) * smoothstep(0.3, 0.6, foamNoise + 0.2 * rolling);
-                foam = max(foam, smoothstep(0.035, 0.0, edge) * 0.9);                   // bright meniscus line
-                float rippleFoam = 0;
+                float rippleRing = 0.0;
                 [unroll] for (int k = 0; k < 4; k++)
                 {
                     float age = t - _UDF_Ripples[k].w;
-                    if (age > 0 && age < 1.0)
+                    if (age > 0.0 && age < 1.0)
                     {
-                        float d = distance(xz, _UDF_Ripples[k].xz);
-                        float x = (d - age * _RippleSpeed) * 45.0;
-                        float ring = exp(-x * x) * 0.6 + exp(-d * d * 900.0) * (1.0 - age);
-                        rippleFoam += ring * (1.0 - age) * smoothstep(0.4, 0.7, foamNoise);
+                        float2 dv = xz - _UDF_Ripples[k].xz;
+                        float dSq = dot(dv, dv);
+                        float maxR = age * _RippleSpeed + 0.15;
+                        if (dSq < maxR * maxR)
+                        {
+                            float d = sqrt(dSq);
+                            float x = (d - age * _RippleSpeed) * 45.0;
+                            float ring = exp(-x * x) * 0.6 + exp(-dSq * 900.0) * (1.0 - age);
+                            rippleRing += ring * (1.0 - age);
+                        }
                     }
                 }
-                foam = saturate(foam + rippleFoam * 0.5);
-                // the lip catches light: brighter, more opaque
-                float lip = saturate(rim / max(_RimDrop, 1e-4));
-                col += _ScatterColor.rgb * lip * 0.25;
-                a = lerp(a, 0.95, lip * 0.5);
-                col = lerp(col, _FoamTint.rgb, foam * _FoamTint.a);
-                a = lerp(a, 1.0, foam * _FoamTint.a);
 
-                a *= smoothstep(0.0, _EdgeAlphaFade, edge);
+                half foam = 0.0h;
+                bool nearEdge = edge < max(_FoamBand * 1.45, 0.036);
+                UNITY_BRANCH if (nearEdge || rippleRing > 0.001)
+                {
+                    half n1 = vnoise(xz * 14.0 + t * 0.35);
+                    half n2Fade = AAFade(41.0, fp);
+                    half n2 = n2Fade > 0.001h ? lerp(0.5h, vnoise(xz * 41.0 - t * 0.6), n2Fade) : 0.5h;
+                    half foamNoise = n1 * 0.65h + n2 * 0.35h;
+                    if (nearEdge)
+                    {
+                        float band = _FoamBand * (0.55 + 0.9 * (float)n1);
+                        half rolling = 0.5h + 0.5h * (half)sin(edge * 55.0 - t * 2.6 + (float)n1 * 6.0) * AAFade(8.8, fp);
+                        foam = (half)smoothstep(band, band * 0.2, edge) * smoothstep(0.3h, 0.6h, foamNoise + 0.2h * rolling);
+                        foam = max(foam, (half)smoothstep(0.035, 0.0, edge) * 0.9h);   // bright meniscus line
+                    }
+                    if (rippleRing > 0.001)
+                    {
+                        foam = saturate(foam + (half)rippleRing * smoothstep(0.4h, 0.7h, foamNoise) * 0.5h);
+                    }
+                }
+
+                // the lip catches light: brighter, more opaque
+                if (rim > 0.0)
+                {
+                    half lip = (half)saturate(rim / max(_RimDrop, 1e-4));
+                    col += _ScatterColor.rgb * lip * 0.25h;
+                    a = lerp(a, 0.95h, lip * 0.5h);
+                }
+                if (foam > 0.0h)
+                {
+                    half fMask = foam * _FoamTint.a;
+                    col = lerp(col, _FoamTint.rgb, fMask);
+                    a = lerp(a, 1.0h, fMask);
+                }
+
+                a *= (half)smoothstep(0.0, _EdgeAlphaFade, edge);
                 return half4(col, saturate(a));
             }
             ENDHLSL

@@ -61,6 +61,8 @@ namespace UpsideDownFishing
         // gaze: 0..cards-1 = species, then decoration chips
         int m_Gaze = -1, m_Candidate = -1;
         float m_CandidateTime, m_LostTime;
+        int m_ShownCoins = -1, m_ShownFound = -1;
+        string m_ShownRodId;
 
         public static CollectionBook Create(Transform parent, CollectionManager collection, Font font)
         {
@@ -199,6 +201,8 @@ namespace UpsideDownFishing
             var mr = go.GetComponent<MeshRenderer>();
             mr.sharedMaterial = m_Font.material;
             mr.sortingOrder = 10;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
             return tm;
         }
 
@@ -282,15 +286,29 @@ namespace UpsideDownFishing
         {
             var d = m_Collection.Data;
             int total = FishSpecies.All.Count, found = 0;
-            foreach (var c in m_Cards) if (d.Count(c.sp.id) > 0) found++;
-            SetText(m_Coins, d.coins.ToString());
-            SetText(m_Progress, $"{found} / {total}");
-            SetText(m_Rod, Loc.T($"Rod: {m_Collection.CurrentRod.displayName} (B)", $"鱼竿：{m_Collection.CurrentRod.displayName}（B）"));
-            float frac = total > 0 ? (float)found / total : 0f;
-            m_ProgressFill.localScale = new Vector3(Mathf.Max(0.001f, 0.15f * frac), 1f, 1f);
-
-            foreach (var c in m_Cards)
+            for (int i = 0; i < m_Cards.Count; i++) if (d.Count(m_Cards[i].sp.id) > 0) found++;
+            if (d.coins != m_ShownCoins)
             {
+                m_ShownCoins = d.coins;
+                SetText(m_Coins, d.coins.ToString());
+            }
+            if (found != m_ShownFound)
+            {
+                m_ShownFound = found;
+                SetText(m_Progress, $"{found} / {total}");
+                float frac = total > 0 ? (float)found / total : 0f;
+                m_ProgressFill.localScale = new Vector3(Mathf.Max(0.001f, 0.15f * frac), 1f, 1f);
+            }
+            var curRod = m_Collection.CurrentRod;
+            if (curRod.id != m_ShownRodId)
+            {
+                m_ShownRodId = curRod.id;
+                SetText(m_Rod, Loc.T($"Rod: {curRod.displayName} (B)", $"鱼竿：{curRod.displayName}（B）"));
+            }
+
+            for (int i = 0; i < m_Cards.Count; i++)
+            {
+                var c = m_Cards[i];
                 int n = d.Count(c.sp.id);
                 if (n == c.shownCount) continue;
                 c.shownCount = n;
@@ -366,9 +384,11 @@ namespace UpsideDownFishing
             m_Gaze = e;
             bool on = e >= 0;
             bool isCard = on && e < m_Cards.Count;
-            m_HighlightCard.gameObject.SetActive(on && isCard);
-            m_HighlightChip.gameObject.SetActive(on && !isCard);
-            m_DetailRoot.gameObject.SetActive(on);
+            bool showCard = on && isCard;
+            bool showChip = on && !isCard;
+            if (m_HighlightCard.gameObject.activeSelf != showCard) m_HighlightCard.gameObject.SetActive(showCard);
+            if (m_HighlightChip.gameObject.activeSelf != showChip) m_HighlightChip.gameObject.SetActive(showChip);
+            if (m_DetailRoot.gameObject.activeSelf != on) m_DetailRoot.gameObject.SetActive(on);
             if (!on) { m_DetailShown = -1; return; }
             Vector2 pos = isCard ? m_Cards[e].pos : m_Chips[e - m_Cards.Count].pos;
             (isCard ? m_HighlightCard : m_HighlightChip).localPosition = new Vector3(pos.x, pos.y, 0.0028f);

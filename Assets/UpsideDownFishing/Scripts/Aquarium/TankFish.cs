@@ -23,6 +23,10 @@ namespace UpsideDownFishing
         float m_Len, m_Speed, m_Retarget, m_Time;
         Vector3 m_Target, m_Vel, m_Heading;
         bool m_Entering = true, m_Splashed;
+        int m_InstanceId;
+        MeshRenderer m_Renderer;
+
+        void Awake() { m_InstanceId = GetInstanceID(); m_Renderer = GetComponent<MeshRenderer>(); }
 
         // ---- being watched (gaze): swim to the glass facing the viewer and look back at them
         bool m_Watched;
@@ -56,8 +60,8 @@ namespace UpsideDownFishing
             transform.localScale *= scale;
             m_Len = sp.length * scale;
             m_Speed = Mathf.Clamp(sp.swimSpeed * 0.35f, 0.06f, 0.14f) * Random.Range(0.8f, 1.2f);
-            var mr = GetComponent<MeshRenderer>();
-            if (mr != null) mr.material.SetFloat("_TankLit", 2f);   // lit through the surface below
+            if (m_Renderer == null) m_Renderer = GetComponent<MeshRenderer>();
+            if (m_Renderer != null) m_Renderer.material.SetFloat("_TankLit", 2f);   // lit through the surface below
             m_Vel = Vector3.up * 0.3f;
             float h = Random.Range(0f, Mathf.PI * 2f);
             m_Heading = new Vector3(Mathf.Cos(h), 0, Mathf.Sin(h) * 0.4f).normalized;
@@ -69,8 +73,7 @@ namespace UpsideDownFishing
         {
             transform.SetParent(null, true);
             transform.localScale = m_OrigScale;
-            var mr = GetComponent<MeshRenderer>();
-            if (mr != null) mr.material.SetFloat("_TankLit", 0f);
+            if (m_Renderer != null) m_Renderer.material.SetFloat("_TankLit", 0f);
         }
 
         float MinY => m_Tank.SurfaceY + 0.03f + m_Len * 0.25f;
@@ -141,7 +144,7 @@ namespace UpsideDownFishing
             to.y *= 0.6f;
             if (to.sqrMagnitude > 1e-6f)
                 transform.localRotation = Quaternion.Slerp(transform.localRotation, Swim(to.normalized), dt * 1.6f);
-            float bob = Mathf.Sin(m_Time * 1.7f + GetInstanceID()) * 0.004f;
+            float bob = Mathf.Sin(m_Time * 1.7f + m_InstanceId) * 0.004f;
             p += transform.localRotation * Vector3.forward * m_Speed * dt + Vector3.up * bob * dt;
             p.x = Mathf.Clamp(p.x, -cx, cx);
             p.z = Mathf.Clamp(p.z, -cz, cz);
@@ -162,7 +165,7 @@ namespace UpsideDownFishing
             Vector3 to = spot - p;
             Vector3 toViewer = viewer - p; toViewer.y = 0f;
             if (toViewer.sqrMagnitude < 1e-4f) toViewer = Vector3.forward;
-            if (to.magnitude > 0.04f)
+            if (to.sqrMagnitude > 0.0016f)
             {
                 // swim over, a bit quicker than cruising
                 Vector3 dir = to; dir.y *= 0.6f;

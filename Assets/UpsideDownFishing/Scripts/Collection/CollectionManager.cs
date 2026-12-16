@@ -38,8 +38,25 @@ namespace UpsideDownFishing
             public List<string> unlockedRods = new List<string> { "bamboo" };
             public List<string> unlockedDecor = new List<string>();
 
-            public int Count(string id) { var e = caught.Find(x => x.id == id); return e?.count ?? 0; }
-            public bool HasRarity(Rarity r) => caught.Exists(e => e.count > 0 && FishSpecies.Get(e.id)?.rarity >= r);
+            public int Count(string id)
+            {
+                for (int i = 0; i < caught.Count; i++)
+                    if (caught[i].id == id) return caught[i].count;
+                return 0;
+            }
+            public bool HasRarity(Rarity r)
+            {
+                for (int i = 0; i < caught.Count; i++)
+                {
+                    var e = caught[i];
+                    if (e.count > 0)
+                    {
+                        var sp = FishSpecies.Get(e.id);
+                        if (sp != null && sp.rarity >= r) return true;
+                    }
+                }
+                return false;
+            }
         }
 
         public static readonly List<RodDef> Rods = new List<RodDef>

@@ -27,8 +27,79 @@ namespace UpsideDownFishing
         }
 
         static readonly List<InputDevice> s_Devices = new List<InputDevice>();
+        static InputDevice s_LeftDevice, s_RightDevice;
+        static bool s_EventsBound;
+        static bool s_LeftDirty = true, s_RightDirty = true;
+        static int s_LeftNextProbeFrame, s_RightNextProbeFrame;
         static HandState s_Left, s_Right, s_PrevLeft, s_PrevRight;
         static int s_Frame = -1;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics()
+        {
+            if (s_EventsBound)
+            {
+                InputDevices.deviceConnected -= OnDeviceChanged;
+                InputDevices.deviceDisconnected -= OnDeviceChanged;
+                s_EventsBound = false;
+            }
+            s_LeftDevice = default;
+            s_RightDevice = default;
+            s_LeftDirty = s_RightDirty = true;
+            s_LeftNextProbeFrame = s_RightNextProbeFrame = 0;
+            s_Left = s_Right = s_PrevLeft = s_PrevRight = default;
+            s_Frame = -1;
+            SimulatedSource = null;
+        }
+
+        static void EnsureEventsBound()
+        {
+            if (s_EventsBound) return;
+            s_EventsBound = true;
+            InputDevices.deviceConnected += OnDeviceChanged;
+            InputDevices.deviceDisconnected += OnDeviceChanged;
+        }
+
+        static void OnDeviceChanged(InputDevice _)
+        {
+            s_LeftDirty = true;
+            s_RightDirty = true;
+        }
+
+        /// <summary>
+        /// Returns the cached controller <see cref="InputDevice"/> without calling
+        /// <c>InputDevices.GetDevicesAtXRNode</c> every frame (which allocates in Unity 6 XRModule).
+        /// </summary>
+        internal static InputDevice GetDevice(Hand hand)
+        {
+            EnsureEventsBound();
+            if (hand == Hand.Left)
+            {
+                if (s_LeftDevice.isValid && !s_LeftDirty) return s_LeftDevice;
+                if (s_LeftDirty || Time.frameCount >= s_LeftNextProbeFrame)
+                {
+                    s_LeftDirty = false;
+                    s_Devices.Clear();
+                    InputDevices.GetDevicesAtXRNode(XRNode.LeftHand, s_Devices);
+                    s_LeftDevice = s_Devices.Count > 0 ? s_Devices[0] : default;
+                    s_LeftNextProbeFrame = Time.frameCount + 30;
+                }
+                return s_LeftDevice;
+            }
+            else
+            {
+                if (s_RightDevice.isValid && !s_RightDirty) return s_RightDevice;
+                if (s_RightDirty || Time.frameCount >= s_RightNextProbeFrame)
+                {
+                    s_RightDirty = false;
+                    s_Devices.Clear();
+                    InputDevices.GetDevicesAtXRNode(XRNode.RightHand, s_Devices);
+                    s_RightDevice = s_Devices.Count > 0 ? s_Devices[0] : default;
+                    s_RightNextProbeFrame = Time.frameCount + 30;
+                }
+                return s_RightDevice;
+            }
+        }
 
         /// <summary>Set by the editor simulator; when non-null it replaces device input.</summary>
         public static System.Func<Hand, HandState> SimulatedSource;
@@ -69,17 +140,15 @@ namespace UpsideDownFishing
                 s_Right = SimulatedSource(Hand.Right);
                 return;
             }
-            s_Left = Read(XRNode.LeftHand);
-            s_Right = Read(XRNode.RightHand);
+            s_Left = Read(Hand.Left);
+            s_Right = Read(Hand.Right);
         }
 
-        static HandState Read(XRNode node)
+        static HandState Read(Hand hand)
         {
             var s = new HandState { localRotation = Quaternion.identity };
-            s_Devices.Clear();
-            InputDevices.GetDevicesAtXRNode(node, s_Devices);
-            if (s_Devices.Count == 0) return s;
-            var d = s_Devices[0];
+            var d = GetDevice(hand);
+            if (!d.isValid) return s;
             d.TryGetFeatureValue(CommonUsages.isTracked, out s.tracked);
             d.TryGetFeatureValue(CommonUsages.devicePosition, out s.localPosition);
             d.TryGetFeatureValue(CommonUsages.deviceRotation, out s.localRotation);

@@ -34,6 +34,9 @@ namespace UpsideDownFishing
         static readonly Color Green = new Color(0.35f, 0.92f, 0.45f), Lime = new Color(0.8f, 0.95f, 0.3f),
             Yellow = new Color(1f, 0.8f, 0.22f), Red = new Color(1f, 0.28f, 0.25f), Cyan = new Color(0.45f, 0.93f, 1f);
 
+        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        static readonly System.Func<float, Color> s_TensionColorFn = TensionColor;
+
         Camera m_Head;
         FishingRod m_Rod;
         Transform m_FishRoot, m_LineRoot, m_DragTick;
@@ -41,7 +44,17 @@ namespace UpsideDownFishing
         Material m_LineGlass, m_FishGlass, m_HookIcon;
         TextMesh m_MoveText, m_DragText;
         float m_ShownTension, m_ShownStamina, m_LastDrag, m_DragTextTimer, m_Appear;
+        float m_LastStaminaW = -1f, m_LastTensionU = -1f;
+        int m_LastDragPct = -1;
+        bool m_LastDragSlipping, m_LastDragVisible;
+        string m_LastMoveLabel = "";
         bool m_Was;
+        readonly List<Vector3> m_BufV = new List<Vector3>(128);
+        readonly List<Color> m_BufC = new List<Color>(128);
+        readonly List<int> m_BufT = new List<int>(256);
+        readonly List<Vector3> m_OutlinePts = new List<Vector3>(40);
+        readonly Vector2[] m_CornerBuf = new Vector2[4];
+        readonly List<Object> m_OwnedResources = new List<Object>();
 
         // ---- gaze fade
         const float RestAlpha = 0.3f, IntroSeconds = 2.5f;
@@ -65,6 +78,8 @@ namespace UpsideDownFishing
             Spawn("Track", Capsule(new Mesh(), BarW, BarH, new Color(0.05f, 0.16f, 0.3f, 0.45f)), HudMat(Color.white), m_FishRoot, 1)
                 .transform.localPosition = new Vector3(BarX0 + BarW * 0.5f, 0, 0);
             m_StaminaMesh = new Mesh { name = "StaminaFill" };
+            m_StaminaMesh.MarkDynamic();
+            m_OwnedResources.Add(m_StaminaMesh);
             Spawn("Fill", m_StaminaMesh, HudMat(Color.white), m_FishRoot, 2);
             m_MoveText = Text("Move", font, m_FishRoot, new Vector3(0, -0.058f, 0), 0.0026f);
 
@@ -76,8 +91,11 @@ namespace UpsideDownFishing
             m_HookIcon = Icon("HookIcon", "UDF/Icons/HookIcon", m_LineRoot, new Vector3(0, 0.086f, 0), 0.055f);
             var track = new Mesh { name = "TensionTrack" };
             Arc(track, 1f, u => u < ZoneLoose ? new Color(1f, 0.75f, 0.3f, 0.38f) : u > ZoneDanger ? new Color(1f, 0.35f, 0.3f, 0.26f) : new Color(1f, 1f, 1f, 0.3f));
+            m_OwnedResources.Add(track);
             Spawn("Track", track, HudMat(Color.white), m_LineRoot, 1);
             m_TensionMesh = new Mesh { name = "TensionFill" };
+            m_TensionMesh.MarkDynamic();
+            m_OwnedResources.Add(m_TensionMesh);
             Spawn("Fill", m_TensionMesh, HudMat(Color.white), m_LineRoot, 2);
             var tick = new MeshKit();
             tick.Box(Vector3.zero, new Vector3(ArcT1 + 0.014f, 0.0045f, 0.001f), Color.white);
@@ -88,6 +106,15 @@ namespace UpsideDownFishing
             CollectMats(m_LineRoot, m_LineMats);
             m_FishRoot.gameObject.SetActive(false);
             m_LineRoot.gameObject.SetActive(false);
+        }
+
+        void OnDestroy()
+        {
+            for (int i = 0; i < m_OwnedResources.Count; i++)
+                if (m_OwnedResources[i] != null) Destroy(m_OwnedResources[i]);
+            m_OwnedResources.Clear();
+            for (int i = 0; i < m_FishMats.Count; i++) if (m_FishMats[i] != null) Destroy(m_FishMats[i]);
+            for (int i = 0; i < m_LineMats.Count; i++) if (m_LineMats[i] != null) Destroy(m_LineMats[i]);
         }
 
         void CollectMats(Transform root, List<Material> list)
@@ -107,11 +134,12 @@ namespace UpsideDownFishing
 
         void ApplyAlpha(List<Material> mats, float alpha)
         {
-            foreach (var m in mats)
+            for (int i = 0; i < mats.Count; i++)
             {
+                var m = mats[i];
                 var c = m_Tint[m];
                 c.a *= alpha;
-                m.SetColor("_BaseColor", c);
+                m.SetColor(BaseColorId, c);
             }
         }
 
@@ -175,26 +203,37 @@ namespace UpsideDownFishing
             var mr = go.GetComponent<MeshRenderer>();
             mr.sharedMaterial = font.material;
             mr.sortingOrder = Order + 10;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
             return tm;
         }
 
         /// <summary>Outline of a rounded rectangle (centre origin), counter-clockwise.</summary>
-        static List<Vector3> Outline(float w, float h, float r, int perCorner = 8)
+        void FillOutline(List<Vector3> pts, float w, float h, float r, int perCorner = 8)
         {
-            var pts = new List<Vector3>();
+            pts.Clear();
             float hx = w * 0.5f - r, hy = h * 0.5f - r;
-            Vector2[] centres = { new Vector2(hx, hy), new Vector2(-hx, hy), new Vector2(-hx, -hy), new Vector2(hx, -hy) };
+            m_CornerBuf[0] = new Vector2(hx, hy);
+            m_CornerBuf[1] = new Vector2(-hx, hy);
+            m_CornerBuf[2] = new Vector2(-hx, -hy);
+            m_CornerBuf[3] = new Vector2(hx, -hy);
             for (int c = 0; c < 4; c++)
                 for (int i = 0; i <= perCorner; i++)
                 {
                     float a = (c * 90f + i * 90f / perCorner) * Mathf.Deg2Rad;
-                    pts.Add(new Vector3(centres[c].x + Mathf.Cos(a) * r, centres[c].y + Mathf.Sin(a) * r, 0));
+                    pts.Add(new Vector3(m_CornerBuf[c].x + Mathf.Cos(a) * r, m_CornerBuf[c].y + Mathf.Sin(a) * r, 0));
                 }
+        }
+
+        List<Vector3> Outline(float w, float h, float r, int perCorner = 8)
+        {
+            var pts = new List<Vector3>(4 * (perCorner + 1));
+            FillOutline(pts, w, h, r, perCorner);
             return pts;
         }
 
         /// <summary>Frosted glass capsule: pale fill brighter at the top, white rim, soft outer edge.</summary>
-        static Mesh Glass(float w, float h)
+        Mesh Glass(float w, float h)
         {
             float r = Mathf.Min(w, h) * 0.5f;
             const float rim = 0.0035f, soft = 0.005f;
@@ -217,22 +256,29 @@ namespace UpsideDownFishing
                 k.Tri(i0 + i, i0 + j, e0 + j); k.Tri(i0 + i, e0 + j, e0 + i);
                 k.Tri(e0 + i, e0 + j, o0 + j); k.Tri(e0 + i, o0 + j, o0 + i);
             }
-            return k.Build("GlassCapsule");
+            var mesh = k.Build("GlassCapsule");
+            m_OwnedResources.Add(mesh);
+            return mesh;
         }
 
-        /// <summary>Solid capsule (centre origin), written into an existing mesh.</summary>
-        static Mesh Capsule(Mesh m, float w, float h, Color c)
+        /// <summary>Solid capsule (centre origin + optional offsetX), written into an existing mesh with zero GC.</summary>
+        Mesh Capsule(Mesh m, float w, float h, Color c, float offsetX = 0f)
         {
             w = Mathf.Max(w, h);
-            var pts = Outline(w, h, h * 0.5f, 6);
-            var v = new List<Vector3>(pts.Count + 1) { Vector3.zero };
-            v.AddRange(pts);
-            var cols = new List<Color>(v.Count);
-            for (int i = 0; i < v.Count; i++) cols.Add(c);
-            var t = new List<int>();
-            for (int i = 0; i < pts.Count; i++) { t.Add(0); t.Add(1 + (i + 1) % pts.Count); t.Add(1 + i); }
+            FillOutline(m_OutlinePts, w, h, h * 0.5f, 6);
+            m_BufV.Clear(); m_BufC.Clear(); m_BufT.Clear();
+            m_BufV.Add(new Vector3(offsetX, 0f, 0f));
+            m_BufC.Add(c);
+            int count = m_OutlinePts.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var p = m_OutlinePts[i];
+                m_BufV.Add(new Vector3(p.x + offsetX, p.y, p.z));
+                m_BufC.Add(c);
+            }
+            for (int i = 0; i < count; i++) { m_BufT.Add(0); m_BufT.Add(1 + (i + 1) % count); m_BufT.Add(1 + i); }
             m.Clear();
-            m.SetVertices(v); m.SetColors(cols); m.SetTriangles(t, 0);
+            m.SetVertices(m_BufV); m.SetColors(m_BufC); m.SetTriangles(m_BufT, 0);
             m.RecalculateBounds();
             return m;
         }
@@ -244,42 +290,42 @@ namespace UpsideDownFishing
             return new Vector3(ArcC.x + Mathf.Cos(a) * radius, ArcC.y + Mathf.Sin(a) * radius, 0);
         }
 
-        /// <summary>The curved gauge band from u = 0 (bottom) to u1, coloured per position, round-ended.</summary>
-        static void Arc(Mesh m, float u1, System.Func<float, Color> col)
+        /// <summary>The curved gauge band from u = 0 (bottom) to u1, coloured per position, round-ended (zero GC).</summary>
+        void Arc(Mesh m, float u1, System.Func<float, Color> col)
         {
-            var v = new List<Vector3>(); var c = new List<Color>(); var t = new List<int>();
+            m_BufV.Clear(); m_BufC.Clear(); m_BufT.Clear();
             u1 = Mathf.Clamp01(u1);
             int seg = Mathf.Max(1, Mathf.CeilToInt(40 * u1));
             for (int i = 0; i <= seg; i++)
             {
                 float u = u1 * i / seg;
                 float th = Mathf.Lerp(ArcT0, ArcT1, u) * 0.5f;
-                v.Add(ArcPoint(u, ArcR - th)); v.Add(ArcPoint(u, ArcR + th));
-                var cc = col(u); c.Add(cc); c.Add(cc);
-                if (i < seg) { int b = i * 2; t.Add(b); t.Add(b + 1); t.Add(b + 3); t.Add(b); t.Add(b + 3); t.Add(b + 2); }
+                m_BufV.Add(ArcPoint(u, ArcR - th)); m_BufV.Add(ArcPoint(u, ArcR + th));
+                var cc = col(u); m_BufC.Add(cc); m_BufC.Add(cc);
+                if (i < seg) { int b = i * 2; m_BufT.Add(b); m_BufT.Add(b + 1); m_BufT.Add(b + 3); m_BufT.Add(b); m_BufT.Add(b + 3); m_BufT.Add(b + 2); }
             }
-            // round caps at both ends
-            void Cap(float u, float dirSign)
-            {
-                float th = Mathf.Lerp(ArcT0, ArcT1, u) * 0.5f;
-                Vector3 centre = ArcPoint(u, ArcR);
-                float a = ArcAngle(u);
-                var tangent = new Vector3(-Mathf.Sin(a), Mathf.Cos(a), 0) * dirSign;
-                var normal = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0);
-                int ci = v.Count; v.Add(centre); c.Add(col(u));
-                const int n = 8;
-                for (int i = 0; i <= n; i++)
-                {
-                    float b = Mathf.PI * i / n;
-                    v.Add(centre + (normal * Mathf.Cos(b) + tangent * Mathf.Sin(b)) * th); c.Add(col(u));
-                    if (i < n) { t.Add(ci); t.Add(ci + 1 + i); t.Add(ci + 2 + i); }
-                }
-            }
-            Cap(0f, -1f);
-            Cap(u1, 1f);
+            AddArcCap(0f, -1f, col(0f));
+            AddArcCap(u1, 1f, col(u1));
             m.Clear();
-            m.SetVertices(v); m.SetColors(c); m.SetTriangles(t, 0);
+            m.SetVertices(m_BufV); m.SetColors(m_BufC); m.SetTriangles(m_BufT, 0);
             m.RecalculateBounds();
+        }
+
+        void AddArcCap(float u, float dirSign, Color capCol)
+        {
+            float th = Mathf.Lerp(ArcT0, ArcT1, u) * 0.5f;
+            Vector3 centre = ArcPoint(u, ArcR);
+            float a = ArcAngle(u);
+            var tangent = new Vector3(-Mathf.Sin(a), Mathf.Cos(a), 0) * dirSign;
+            var normal = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0);
+            int ci = m_BufV.Count; m_BufV.Add(centre); m_BufC.Add(capCol);
+            const int n = 8;
+            for (int i = 0; i <= n; i++)
+            {
+                float b = Mathf.PI * i / n;
+                m_BufV.Add(centre + (normal * Mathf.Cos(b) + tangent * Mathf.Sin(b)) * th); m_BufC.Add(capCol);
+                if (i < n) { m_BufT.Add(ci); m_BufT.Add(ci + 1 + i); m_BufT.Add(ci + 2 + i); }
+            }
         }
 
         static Color TensionColor(float u)
@@ -309,9 +355,9 @@ namespace UpsideDownFishing
         {
             if (m_Head == null || m_Rod == null) return;
             bool fighting = m_Rod.CurrentState == FishingRod.State.Fighting && m_Rod.HookedFish != null && m_Rod.HookedFish.Species != null;
-            m_FishRoot.gameObject.SetActive(fighting);
-            m_LineRoot.gameObject.SetActive(fighting);
-            if (!fighting) { m_Was = false; m_Appear = 0f; m_FightTime = 0f; m_FishAlpha = m_LineAlpha = 1f; return; }
+            if (m_FishRoot.gameObject.activeSelf != fighting) m_FishRoot.gameObject.SetActive(fighting);
+            if (m_LineRoot.gameObject.activeSelf != fighting) m_LineRoot.gameObject.SetActive(fighting);
+            if (!fighting) { m_Was = false; m_Appear = 0f; m_FightTime = 0f; m_FishAlpha = m_LineAlpha = 1f; m_LastStaminaW = -1f; m_LastTensionU = -1f; return; }
 
             float dt = Time.deltaTime;
             m_FightTime += Time.unscaledDeltaTime;
@@ -344,10 +390,13 @@ namespace UpsideDownFishing
             float stamina = Mathf.Clamp01(fish.Stamina / Mathf.Max(0.01f, fish.Species.stamina));
             m_ShownStamina = m_Appear < 0.05f ? stamina : Mathf.Lerp(m_ShownStamina, stamina, 1f - Mathf.Exp(-dt * 6f));
             float fw = Mathf.Max(BarH, BarW * m_ShownStamina);
-            Capsule(m_StaminaMesh, fw, BarH * 0.78f, Cyan);
-            m_StaminaMesh.SetVertices(OffsetX(m_StaminaMesh, BarX0 + fw * 0.5f));
-            m_StaminaMesh.RecalculateBounds();
-            m_MoveText.text = fight != null ? MoveLabel(fight) : "";
+            if (Mathf.Abs(fw - m_LastStaminaW) > 0.0005f)
+            {
+                m_LastStaminaW = fw;
+                Capsule(m_StaminaMesh, fw, BarH * 0.78f, Cyan, BarX0 + fw * 0.5f);
+            }
+            string moveLabel = fight != null ? MoveLabel(fight) : "";
+            if (moveLabel != m_LastMoveLabel) { m_LastMoveLabel = moveLabel; m_MoveText.text = moveLabel; }
 
             // tension: the raw value jumps every frame (bursts, head shakes): show a calm gauge
             float raw = Mathf.Clamp01(m_Rod.Tension);
@@ -355,7 +404,12 @@ namespace UpsideDownFishing
             float smoothed = Mathf.Lerp(m_ShownTension, raw, 1f - Mathf.Exp(-dt * 5f));
             m_ShownTension = Mathf.MoveTowards(m_ShownTension, smoothed, dt * 0.7f);
             float t = m_ShownTension;
-            Arc(m_TensionMesh, Mathf.Max(0.02f, t), TensionColor);
+            float arcU = Mathf.Max(0.02f, t);
+            if (Mathf.Abs(arcU - m_LastTensionU) > 0.002f)
+            {
+                m_LastTensionU = arcU;
+                Arc(m_TensionMesh, arcU, s_TensionColorFn);
+            }
             float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 12f);
             SetTint(m_LineGlass,
                 t > ZoneDanger ? Color.Lerp(Color.white, new Color(1f, 0.45f, 0.42f), 0.5f + 0.5f * pulse)
@@ -363,7 +417,8 @@ namespace UpsideDownFishing
 
             // drag notch: where the spool starts slipping
             float dragU = Mathf.Clamp01(m_Rod.DragLimit);
-            m_DragTick.gameObject.SetActive(m_Rod.DragLimit <= 1f);
+            bool showTick = m_Rod.DragLimit <= 1f;
+            if (m_DragTick.gameObject.activeSelf != showTick) m_DragTick.gameObject.SetActive(showTick);
             m_DragTick.localPosition = ArcPoint(dragU, ArcR) + Vector3.back * 0.0005f;
             m_DragTick.localRotation = Quaternion.Euler(0, 0, ArcAngle(dragU) * Mathf.Rad2Deg);
 
@@ -375,8 +430,16 @@ namespace UpsideDownFishing
             if (!Mathf.Approximately(m_Rod.Drag, m_LastDrag)) { m_DragTextTimer = 1.6f; m_LastDrag = m_Rod.Drag; }
             m_DragTextTimer -= dt;
             int pct = Mathf.RoundToInt(m_Rod.Drag * 100f);
-            m_DragText.text = m_Rod.DragSlipping ? Loc.T($"<color=#FFB74A>Line out</color>  <color=#66F2FF>Drag {pct}%</color>", $"<color=#FFB74A>出线中</color>  <color=#66F2FF>卸力 {pct}%</color>")
-                            : m_DragTextTimer > 0f ? Loc.T($"<color=#66F2FF>Drag {pct}%</color>", $"<color=#66F2FF>卸力 {pct}%</color>") : "";
+            bool dragSlipping = m_Rod.DragSlipping;
+            bool dragVisible = dragSlipping || m_DragTextTimer > 0f;
+            if (dragVisible != m_LastDragVisible || (dragVisible && (dragSlipping != m_LastDragSlipping || pct != m_LastDragPct)))
+            {
+                m_LastDragVisible = dragVisible;
+                m_LastDragSlipping = dragSlipping;
+                m_LastDragPct = pct;
+                m_DragText.text = dragSlipping ? Loc.T($"<color=#FFB74A>Line out</color>  <color=#66F2FF>Drag {pct}%</color>", $"<color=#FFB74A>出线中</color>  <color=#66F2FF>卸力 {pct}%</color>")
+                                : dragVisible ? Loc.T($"<color=#66F2FF>Drag {pct}%</color>", $"<color=#66F2FF>卸力 {pct}%</color>") : "";
+            }
 
             // gaze fade (warnings always show at full strength)
             bool lineWarn = t > ZoneDanger || t < ZoneLoose || hold < 0.35f || m_Rod.DragSlipping || m_DragTextTimer > 0f;
@@ -392,14 +455,6 @@ namespace UpsideDownFishing
             root.position = !m_Was ? target : Vector3.Lerp(root.position, target, 1f - Mathf.Exp(-dt * follow));
             root.rotation = Quaternion.LookRotation(root.position - eye, up);
             root.localScale = Vector3.one * (Vector3.Distance(eye, root.position) * pop);
-        }
-
-        static List<Vector3> OffsetX(Mesh m, float x)
-        {
-            var v = new List<Vector3>();
-            m.GetVertices(v);
-            for (int i = 0; i < v.Count; i++) v[i] += new Vector3(x, 0, 0);
-            return v;
         }
     }
 }

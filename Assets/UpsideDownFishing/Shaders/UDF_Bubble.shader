@@ -34,6 +34,7 @@ Shader "UDF/Bubble"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.positionCS = TransformObjectToHClip(v.positionOS.xyz);
                 o.uv = v.uv;
@@ -43,17 +44,19 @@ Shader "UDF/Bubble"
 
             half4 frag (Varyings i) : SV_Target
             {
-                float2 q = i.uv * 2 - 1;
-                float r = length(q);
-                if (r > 1) return 0;
-                float rim = smoothstep(0.62, 0.97, r) * (1 - smoothstep(0.97, 1.0, r));
-                float spot = smoothstep(0.26, 0.0, length(q - float2(-0.36, 0.4)));
-                float spot2 = smoothstep(0.12, 0.0, length(q - float2(0.32, -0.38))) * 0.45;
-                half3 irid = 0.55 + 0.45 * cos(6.2831 * (r * 1.4 + q.x * 0.3 + float3(0.0, 0.33, 0.67) + _Time.y * 0.05));
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                half2 q = (half2)i.uv * 2.0h - 1.0h;
+                half rSq = dot(q, q);
+                if (rSq > 1.0h) return 0;
+                half r = sqrt(rSq);
+                half rim = smoothstep(0.62h, 0.97h, r) * (1.0h - smoothstep(0.97h, 1.0h, r));
+                half spot = smoothstep(0.26h, 0.0h, length(q - half2(-0.36h, 0.4h)));
+                half spot2 = smoothstep(0.12h, 0.0h, length(q - half2(0.32h, -0.38h))) * 0.45h;
+                half3 irid = 0.55h + 0.45h * (half3)cos(6.2831 * ((float)r * 1.4 + (float)q.x * 0.3 + float3(0.0, 0.33, 0.67) + _Time.y * 0.05));
                 half3 rimCol = lerp(_Tint.rgb, irid, _Iridescence);
-                half a = saturate(rim * 0.65 + spot * 0.9 + spot2 + 0.04);
-                half3 col = rimCol * rim * 0.85 + (spot + spot2) * half3(1, 1, 1) + _Tint.rgb * 0.03;
-                return half4(col, a) * i.color.a * half4(i.color.rgb, 1);
+                half a = saturate(rim * 0.65h + spot * 0.9h + spot2 + 0.04h);
+                half3 col = rimCol * (rim * 0.85h) + (spot + spot2) + _Tint.rgb * 0.03h;
+                return half4(col, a) * i.color.a * half4(i.color.rgb, 1.0h);
             }
             ENDHLSL
         }

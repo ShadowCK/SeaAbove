@@ -53,6 +53,7 @@ Shader "UDF/TankWater"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.positionWS = TransformObjectToWorld(v.positionOS.xyz);
                 o.positionCS = TransformWorldToHClip(o.positionWS);
@@ -62,63 +63,70 @@ Shader "UDF/TankWater"
             }
 
             // gentle sum-of-sines height field on the top surface, returns d(h)/dx, d(h)/dz
-            float2 RippleSlope(float2 p, float t)
+            half2 RippleSlope(float2 p, float t)
             {
-                float2 g = 0;
-                const float2 d1 = float2(0.8, 0.6), d2 = float2(-0.5, 0.86), d3 = float2(0.1, -1.0);
-                g += d1 * cos(dot(p, d1) * 38.0 + t * 2.6) * 0.06;
-                g += d2 * cos(dot(p, d2) * 55.0 + t * 3.4) * 0.045;
-                g += d3 * cos(dot(p, d3) * 81.0 + t * 4.3) * 0.03;
+                half2 g = 0.0h;
+                const half2 d1 = half2(0.8h, 0.6h), d2 = half2(-0.5h, 0.86h), d3 = half2(0.1h, -1.0h);
+                g += d1 * ((half)cos(dot(p, float2(0.8, 0.6)) * 38.0 + t * 2.6) * 0.06h);
+                g += d2 * ((half)cos(dot(p, float2(-0.5, 0.86)) * 55.0 + t * 3.4) * 0.045h);
+                g += d3 * ((half)cos(dot(p, float2(0.1, -1.0)) * 81.0 + t * 4.3) * 0.03h);
                 return g * _Ripple;
             }
 
             half4 frag (Varyings i) : SV_Target
             {
-                float3 camOS = TransformWorldToObject(GetCameraPositionWS());
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                float3 camWS = GetCameraPositionWS();
+                float3 camOS = TransformWorldToObject(camWS);
                 float3 ro = camOS;
-                float3 rd = normalize(i.positionOS - camOS);
-                float3 bmin = float3(-_Size.x * 0.5, 0, -_Size.z * 0.5);
+                float3 toPosOS = i.positionOS - camOS;
+                float tHere = length(toPosOS);
+                float3 rd = toPosOS / max(tHere, 1e-5);
+                float3 bmin = float3(-_Size.x * 0.5, 0.0, -_Size.z * 0.5);
                 float3 bmax = float3(_Size.x * 0.5, _Size.y, _Size.z * 0.5);
                 float3 inv = 1.0 / (rd + (abs(rd) < 1e-5) * 1e-5);
                 float3 t0 = (bmin - ro) * inv, t1 = (bmax - ro) * inv;
                 float3 tmax3 = max(t0, t1);
                 float tFar = min(min(tmax3.x, tmax3.y), tmax3.z);
-                float tHere = length(i.positionOS - camOS);
-                float thickness = max(0, tFar - tHere);
+                float thickness = max(0.0, tFar - tHere);
 
                 // exit point height: looking down through the water reaches the deep bottom
-                float3 exitP = ro + rd * tFar;
-                float deep = saturate(1.0 - exitP.y / max(_Size.y, 0.01)) * 0.5 + saturate(thickness * 1.2) * 0.5;
+                float exitY = ro.y + rd.y * tFar;
+                float invSizeY = 1.0 / max(_Size.y, 0.01);
+                half deep = (half)(saturate(1.0 - exitY * invSizeY) * 0.5 + saturate(thickness * 1.2) * 0.5);
                 half3 col = lerp(_ShallowColor.rgb, _DeepColor.rgb, deep);
-                half alpha = lerp(_MinAlpha, _MaxAlpha, 1.0 - exp(-_Absorb * thickness));
+                half alpha = lerp(_MinAlpha, _MaxAlpha, 1.0h - exp(-_Absorb * (half)thickness));
 
                 float t = _Time.y;
-                float3 V = normalize(GetCameraPositionWS() - i.positionWS);
+                half3 V = (half3)normalize(camWS - i.positionWS);
                 if (i.normalOS.y > 0.5)
                 {
                     // surface seen from above: ripples, fresnel sky, lamp glints
-                    float2 s = RippleSlope(i.positionOS.xz, t);
+                    half2 s = RippleSlope(i.positionOS.xz, t);
                     // in world space: the box may be mounted upside down (anti-gravity tank),
                     // then this "top" face is the downward-facing surface seen from below
-                    float3 n = normalize(TransformObjectToWorldDir(float3(-s.x, 1, -s.y)));
-                    float fres = pow(1.0 - saturate(dot(n, V)), 4.0) * 0.9 + 0.04;
+                    half3 n = (half3)normalize(TransformObjectToWorldDir(float3(-s.x, 1.0, -s.y)));
+                    half f1 = 1.0h - saturate(dot(n, V));
+                    half f2 = f1 * f1;
+                    half fres = (f2 * f2) * 0.9h + 0.04h;
                     col = lerp(col, _SkyColor.rgb, fres);
-                    float3 L = normalize(TransformObjectToWorldDir(float3(0.2, 1.0, 0.1)));
-                    float spec = pow(saturate(dot(reflect(-L, n), V)), 180.0) * 1.6;
+                    half3 L = (half3)normalize(TransformObjectToWorldDir(float3(0.2, 1.0, 0.1)));
+                    half spec = (half)pow(max((float)dot(reflect(-L, n), V), 1e-4), 180.0) * 1.6h;
                     col += spec;
-                    alpha = saturate(max(alpha, 0.3) + fres * 0.5 + spec);
+                    alpha = saturate(max(alpha, 0.3h) + fres * 0.5h + spec);
                 }
                 else
                 {
                     // sides: caustic shimmer (dimmer lower down) + bright meniscus line
-                    float h01 = saturate(i.positionOS.y / max(_Size.y, 0.01));
-                    float c = UDF_Caustics(i.positionWS * float3(1.4, 1, 1.4) + float3(0, 0, i.positionWS.y * 0.6), 3.0);
-                    col += c * 0.12 * h01;
-                    float men = smoothstep(_Size.y - 0.012, _Size.y - 0.002, i.positionOS.y);
-                    col = lerp(col, half3(0.92, 1, 1), men * 0.75);
-                    alpha = max(alpha, men * 0.8);
-                    float fres = pow(1.0 - saturate(abs(dot(normalize(TransformObjectToWorldDir(i.normalOS)), V))), 3.0);
-                    alpha = saturate(alpha + fres * 0.15);
+                    half h01 = (half)saturate(i.positionOS.y * invSizeY);
+                    half c = UDF_Caustics(i.positionWS * float3(1.4, 1.0, 1.4) + float3(0.0, 0.0, i.positionWS.y * 0.6), 3.0);
+                    col += c * 0.12h * h01;
+                    half men = (half)smoothstep(_Size.y - 0.012, _Size.y - 0.002, i.positionOS.y);
+                    col = lerp(col, half3(0.92h, 1.0h, 1.0h), men * 0.75h);
+                    alpha = max(alpha, men * 0.8h);
+                    half f1 = 1.0h - saturate(abs(dot((half3)normalize(TransformObjectToWorldDir(i.normalOS)), V)));
+                    half fres = f1 * f1 * f1;
+                    alpha = saturate(alpha + fres * 0.15h);
                 }
                 return half4(col, alpha);
             }

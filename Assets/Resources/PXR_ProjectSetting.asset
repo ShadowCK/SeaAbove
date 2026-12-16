@@ -16,7 +16,7 @@ MonoBehaviour:
   handTracking: 0
   adaptiveHand: 0
   highFrequencyHand: 0
-  openMRC: 1
+  openMRC: 0
   faceTracking: 0
   lipsyncTracking: 0
   eyeTracking: 1
