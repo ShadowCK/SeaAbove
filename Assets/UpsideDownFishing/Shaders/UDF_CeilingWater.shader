@@ -269,7 +269,8 @@ Shader "UDF/CeilingWater"
                 half lineA = 1.0h - smoothstep(0.04h - aaA, 0.12h + aaA, sampleA.b);
                 half lineB = 1.0h - smoothstep(0.04h - aaB, 0.12h + aaB, sampleB.b);
                 half net = saturate(lineA * 0.65h + lineB * 0.45h);
-                trans += _ScatterColor.rgb * net * ((half)_CausticNet * 0.48h + i.heightAndShaft.y * 0.75h) * (1.0h - grazing * 0.4h);
+                half shaftEntry = i.heightAndShaft.y * (0.23h + net * 0.78h);
+                trans += _ScatterColor.rgb * (net * (half)_CausticNet * 0.48h + shaftEntry) * (1.0h - grazing * 0.4h);
 
                 // ---- light through thin crests
                 half3 Ls = (half3)normalize(_SunDir.xyz);

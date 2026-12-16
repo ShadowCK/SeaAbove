@@ -29,7 +29,7 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _CausticNet: 1.16
+    - _CausticNet: 0.5
     - _Choppiness: 1.35
     - _DetailStrength: 0.52
     - _EdgeAlphaFade: 0.015

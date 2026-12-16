@@ -17,7 +17,7 @@ namespace UpsideDownFishing
         public const float ShallowBand = 1.3f;
         [Tooltip("Surface sits slightly below the real ceiling so it never z-fights with it.")]
         public float surfaceOffset = 0.03f;
-        [Tooltip("Show the short shaft of light below the ceiling sea.")]
+        [Tooltip("Show the shafts of light from the ceiling sea to the room floor.")]
         public bool showLightShaft = true;
 
         public RoomModel Room { get; private set; }
@@ -29,11 +29,11 @@ namespace UpsideDownFishing
         static readonly int RipplesId = Shader.PropertyToID("_UDF_Ripples");
         static readonly int RippleTexId = Shader.PropertyToID("_RippleTex");
         static readonly int LightShaftOriginId = Shader.PropertyToID("_LightShaftOrigin");
-        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        static readonly int ShaftColorId = Shader.PropertyToID("_Color");
         readonly List<Object> m_OwnedResources = new List<Object>();
         Transform m_LightShaft;
         Material m_LightShaftMat;
-        static readonly Color LightShaftTint = new Color(0.83f, 0.99f, 0.97f, 0.21f);
+        static readonly Color LightShaftTint = new Color(0.60f, 0.93f, 1f, 0.14f);
 
         T Track<T>(T resource) where T : Object
         {
@@ -89,67 +89,103 @@ namespace UpsideDownFishing
             m_LightShaftMat = null;
             if (room.Height < 1.8f) return;
 
-            Vector2 center = room.Centroid;
+            Vector2 center = head ? new Vector2(head.position.x, head.position.z) : room.Centroid;
             Vector2 forward = Vector2.up;
             if (head)
             {
-                center = new Vector2(head.position.x, head.position.z);
                 Vector3 facing = head.forward;
                 var flatFacing = new Vector2(facing.x, facing.z);
                 if (flatFacing.sqrMagnitude > 0.01f) forward = flatFacing.normalized;
             }
             Vector2 side = new Vector2(forward.y, -forward.x);
-            Vector2 origin = room.ClampInside(center + forward * 1.45f - side * 0.38f, 0.45f);
-            if (!room.Contains(origin, 0.45f)) return;
+            const float clearance = 0.48f;
+            Vector2 origin = room.ClampInside(center + forward * 1.65f - side * 0.32f, clearance);
+            if (!room.Contains(origin, clearance)) return;
 
+            Vector2 landing = room.ClampInside(origin + forward * 0.5f + side * 0.52f, clearance);
+            // In a concave room the straight path to the footprint can cross a wall.
+            if (!room.Contains(landing, clearance) || !room.Contains((origin + landing) * 0.5f, clearance))
+                landing = origin;
+
+            Vector3 foot = new Vector3(landing.x - origin.x, 0f, landing.y - origin.y);
             Vector3 across = new Vector3(side.x, 0f, side.y);
-            Vector2 lean = forward * 0.12f + side * 0.17f;
-            var k = new MeshKit();
-            // Bake both fades into vertex alpha. The existing unlit glow pass needs no texture.
-            const int rows = 4, cols = 4;
+            Vector3 along = new Vector3(forward.x, 0f, forward.y);
+            var mesh = new MeshKit();
+            // Normalize the height so the ceiling end follows the waves with the floor end fixed.
+            AddShaftRibbon(mesh, foot - across * 0.06f, Vector3.up - across * 0.05f, across, 0.19f, 1f);
+            AddShaftRibbon(mesh, foot - across * 0.06f, Vector3.up - across * 0.05f, along, 0.16f, 0.55f);
+            AddShaftRibbon(mesh, foot + across * 0.20f, Vector3.up + across * 0.08f, across, 0.12f, 0.67f);
+
+            m_LightShaftMat = Track(UDFAssets.New(UDFAssets.WallCaustics));
+            m_LightShaftMat.EnableKeyword("_SEA_SHAFT");
+            m_LightShaftMat.renderQueue = 3020;
+            m_LightShaft = MeshKit.Spawn("SeaLightShaft", Track(mesh.Build("SeaLightShaft")), m_LightShaftMat, transform).transform;
+            m_LightShaft.position = new Vector3(origin.x, room.floorY + 0.015f, origin.y);
+
+            // Restrict the moving caustics to the footprint of the shafts.
+            var spot = new MeshKit();
+            Vector3 spotCenter = foot + across * 0.035f;
+            Vector3 x = across * 0.38f;
+            Vector3 z = along * 0.40f;
+            spot.Add(spotCenter - x - z, Color.white, null, new Vector2(-1f, -1f));
+            spot.Add(spotCenter + x - z, Color.white, null, new Vector2(1f, -1f));
+            spot.Add(spotCenter + x + z, Color.white, null, new Vector2(1f, 1f));
+            spot.Add(spotCenter - x + z, Color.white, null, new Vector2(-1f, 1f));
+            spot.Tri(0, 1, 2);
+            spot.Tri(0, 2, 3);
+            var spotMat = Track(UDFAssets.New(UDFAssets.WallCaustics));
+            spotMat.EnableKeyword("_FLOOR_SPOT");
+            spotMat.SetColor("_Color", new Color(0.65f, 0.92f, 1f));
+            spotMat.SetFloat("_Intensity", 0.18f);
+            spotMat.SetFloat("_Glow", 0.05f);
+            spotMat.SetFloat("_Scale", 2.2f);
+            MeshKit.Spawn("SeaLightFootprint", Track(spot.Build("SeaLightFootprint")), spotMat, m_LightShaft);
+
+            m_SurfaceMat.SetVector(LightShaftOriginId, new Vector4(origin.x, origin.y, 11f, showLightShaft ? 1f : 0f));
+            UpdateLightShaft();
+        }
+
+        static void AddShaftRibbon(MeshKit mesh, Vector3 foot, Vector3 top, Vector3 across, float floorRadius, float strength)
+        {
+            const int rows = 10, cols = 4;
             for (int row = 0; row <= rows; row++)
             {
                 float t = row / (float)rows;
-                t *= t; // Keep a short, soft transition at the moving waterline.
-                float width = Mathf.Lerp(0.09f, 0.23f, t);
-                Vector3 middle = new Vector3(lean.x * t, -0.52f * t, lean.y * t);
+                Vector3 middle = Vector3.Lerp(foot, top, t * 1.035f);
+                float radius = Mathf.Lerp(floorRadius, 0.042f, t);
+                float floorFade = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0f, 0.62f, t));
+                float surfaceFade = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1f, 0.88f, t));
+                float fade = floorFade * surfaceFade;
                 for (int col = 0; col <= cols; col++)
                 {
-                    float u = col / (float)cols * 2f - 1f;
+                    float u = col * (2f / cols) - 1f;
                     float edge = 1f - u * u;
-                    float fade = 1f - t;
-                    var color = new Color(1f, 1f, 1f, edge * edge * fade * fade * Mathf.Clamp01(t * 16f));
-                    k.Add(middle + across * (width * 0.5f * u), color);
+                    int vertex = mesh.Add(middle + across * (radius * u), new Color(1f, 1f, 1f, edge * edge * fade * strength));
                     if (row == 0 || col == 0) continue;
-                    int i = row * (cols + 1) + col;
-                    int above = i - cols - 1;
-                    k.Tri(above - 1, above, i);
-                    k.Tri(above - 1, i, i - 1);
+                    int below = vertex - (cols + 1);
+                    mesh.Tri(below - 1, below, vertex);
+                    mesh.Tri(below - 1, vertex, vertex - 1);
                 }
             }
-            m_LightShaftMat = Track(UDFAssets.Glow_(LightShaftTint));
-            m_LightShaft = MeshKit.Spawn("SeaLightShaft", Track(k.Build("SeaLightShaft")), m_LightShaftMat, transform).transform;
-            m_LightShaft.position = new Vector3(origin.x, SurfaceY, origin.y);
-            m_SurfaceMat.SetVector(LightShaftOriginId, new Vector4(origin.x, origin.y, 11f, showLightShaft ? 1f : 0f));
-            UpdateLightShaft();
         }
 
         void UpdateLightShaft()
         {
             if (!m_LightShaft) return;
-            Vector3 p = m_LightShaft.position;
+
+            Vector3 origin = m_LightShaft.position;
             if (m_LightShaft.gameObject.activeSelf != showLightShaft)
             {
                 m_LightShaft.gameObject.SetActive(showLightShaft);
-                m_SurfaceMat.SetVector(LightShaftOriginId, new Vector4(p.x, p.z, 11f, showLightShaft ? 1f : 0f));
+                m_SurfaceMat.SetVector(LightShaftOriginId, new Vector4(origin.x, origin.z, 11f, showLightShaft ? 1f : 0f));
             }
             if (!showLightShaft) return;
 
-            p.y = SurfaceYAt(p.x, p.z);
-            m_LightShaft.position = p;
+            float height = SurfaceYAt(origin.x, origin.z) - origin.y;
+            m_LightShaft.localScale = new Vector3(1f, height, 1f);
             Color tint = LightShaftTint;
-            tint.a *= 0.92f + 0.08f * Mathf.Sin(Time.time * 1.4f);
-            m_LightShaftMat.SetColor(BaseColorId, tint);
+            tint.a *= 0.90f + 0.10f * Mathf.Sin(Time.time * 1.4f);
+            m_LightShaftMat.SetColor(ShaftColorId, tint);
         }
 
         /// <summary>Thin quads hugging the real walls below the water, lit by additive caustics.</summary>

@@ -1,4 +1,4 @@
-// Dancing light from the ceiling sea projected onto the REAL walls (MR passthrough).
+// Dancing light from the ceiling sea over the room in MR passthrough.
 // We cannot relight the real room, but we can add light over it: additive caustic network,
 // brightest just under the water and fading with distance below it.
 // uv.x = metres along the wall, uv.y = metres below the water surface.
@@ -28,6 +28,7 @@ Shader "UDF/WallCaustics"
             #pragma vertex vert
             #pragma fragment frag
             #pragma multi_compile_instancing
+            #pragma multi_compile_local _ _FLOOR_SPOT _SEA_SHAFT
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "UDF_Underwater.hlsl"
 
@@ -36,8 +37,26 @@ Shader "UDF/WallCaustics"
                 float _Intensity, _Falloff, _Scale, _Glow, _AlphaWrite;
             CBUFFER_END
 
-            struct Attributes { float4 positionOS : POSITION; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; UNITY_VERTEX_OUTPUT_STEREO };
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                #if defined(_SEA_SHAFT)
+                    half4 color : COLOR;
+                #else
+                    float2 uv : TEXCOORD0;
+                #endif
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                #if defined(_SEA_SHAFT)
+                    half weight : TEXCOORD0;
+                #else
+                    float2 uv : TEXCOORD0;
+                #endif
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
 
             Varyings vert (Attributes v)
             {
@@ -46,13 +65,26 @@ Shader "UDF/WallCaustics"
                 ZERO_INITIALIZE(Varyings, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.positionCS = TransformObjectToHClip(v.positionOS.xyz);
-                o.uv = v.uv;
+                #if defined(_SEA_SHAFT)
+                    o.weight = v.color.a;
+                #else
+                    o.uv = v.uv;
+                #endif
                 return o;
             }
 
             half4 frag (Varyings i) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                #if defined(_SEA_SHAFT)
+                    half light = i.weight * _Color.a * _UDF_WaterOn;
+                    return half4(_Color.rgb * light, saturate(light * (half)_AlphaWrite));
+                #elif defined(_FLOOR_SPOT)
+                    half weight = 1.0h - smoothstep(0.05h, 1.0h, (half)dot(i.uv, i.uv));
+                    half pattern = saturate(UDF_Caustics(float3(i.uv.x, 0.0, i.uv.y), _Scale));
+                    half light = weight * (_Glow + pattern * _Intensity) * _UDF_WaterOn;
+                    return half4(_Color.rgb * light, saturate(light * (half)_AlphaWrite));
+                #else
                 float t = _Time.y;
                 float d = max(i.uv.y, 0.0);
                 // wobbling, rounded light patches (not hard Voronoi lines): the network is
@@ -78,6 +110,7 @@ Shader "UDF/WallCaustics"
                 half glow = (half)_Glow * fade;
                 half lum = (c * (half)_Intensity * (0.45h + 0.55h * sharp) + glow) * fade;
                 return half4(_Color.rgb * lum, saturate(lum * (half)_AlphaWrite));
+                #endif
             }
             ENDHLSL
         }
