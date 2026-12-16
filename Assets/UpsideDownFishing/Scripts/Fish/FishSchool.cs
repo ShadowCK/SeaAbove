@@ -116,6 +116,27 @@ namespace UpsideDownFishing
             if (f == null || m_InWater.Contains(f)) return;
             f.transform.SetParent(transform, true);
             m_InWater.Add(f);
+            // its replacement may already have spawned: keep the school at its size (catch-and-release
+            // would otherwise add one fish per release, forever)
+            while (m_InWater.Count > m_TargetCount && RetireOne(f)) { }
+        }
+
+        /// <summary>Removes one free-swimming fish (the farthest from the player, never <paramref name="keep"/>
+        /// or the one at the lure) with a shrink-away. False if none qualifies.</summary>
+        bool RetireOne(FishAgent keep)
+        {
+            FishAgent pick = null; float best = -1f;
+            Vector3 eye = head != null ? head.position : Vector3.zero;
+            foreach (var f in m_InWater)
+            {
+                if (f == null || f == keep || f == m_Engaged || f.CurrentState != FishAgent.State.Swimming) continue;
+                float d = (f.transform.position - eye).sqrMagnitude;
+                if (d > best) { best = d; pick = f; }
+            }
+            if (pick == null) return false;
+            m_InWater.Remove(pick);
+            pick.gameObject.AddComponent<ShrinkAndDestroy>();
+            return true;
         }
 
         /// <summary>The engaged fish was pulled out: it leaves the sea and floats in the room.</summary>

@@ -819,6 +819,13 @@ namespace UpsideDownFishing
         void Fight(Vector3 tip, float trigger, RodDef rod)
         {
             var fish = HookedFish;
+            if (fish == null)
+            {
+                // the fish was destroyed under us (e.g. the room was rebuilt): end the fight cleanly
+                if (m_JumpSplashed) FinishJump();
+                EndFight(true);
+                return;
+            }
             var sp = fish.Species;
             var f = m_Fight;
             float dt = Time.deltaTime;

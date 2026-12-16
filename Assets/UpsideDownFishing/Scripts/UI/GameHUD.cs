@@ -120,6 +120,7 @@ namespace UpsideDownFishing
             if (carrier != null) { carrier.Stored -= ShowCatchCard; carrier.Message -= ShowToast; carrier.Released -= m_OnReleased; }
             if (collection != null) { collection.Unlocked -= m_OnUnlocked; collection.RodChanged -= m_OnRodChanged; }
             if (m_BookRoot != null) Destroy(m_BookRoot.gameObject);   // lives on the left hand, not under the HUD
+            if (m_OnTopText != null) { Font.textureRebuilt -= OnFontTextureRebuilt; Destroy(m_OnTopText); }
         }
 
         void BuildBookTag()
@@ -322,7 +323,38 @@ namespace UpsideDownFishing
             OceanSticker.Frame("Log", m_CardDiscovery, promptPos, 0.188f, 0.034f, 0.017f, OceanSticker.Mint, 0.004f, 5);
             MakeText("LogLabel", m_CardDiscovery, promptPos, 0.0031f, TextAnchor.MiddleCenter, OceanSticker.Ink).text =
                 Loc.T("Y · Fish Log", "Y · 查看图鉴");
+            DrawOnTop(m_CardRoot);
             m_CardRoot.gameObject.SetActive(false);
+        }
+
+        Material m_OnTopText;
+
+        /// <summary>
+        /// The catch card pops up right where the fish was dropped — usually next to / under the tank,
+        /// whose frame, water and glass would hide it in the depth test. Draw every part with ZTest
+        /// Always (draw order already comes from the sortingOrders, all above the tank's).
+        /// </summary>
+        void DrawOnTop(Transform root)
+        {
+            const float Always = (float)UnityEngine.Rendering.CompareFunction.Always;
+            if (m_OnTopText == null)
+            {
+                m_OnTopText = new Material(m_Font.material) { name = "HUDTextOnTop" };
+                m_OnTopText.SetFloat("unity_GUIZTestMode", Always);   // GUI/Text Shader: ZTest [unity_GUIZTestMode]
+                Font.textureRebuilt += OnFontTextureRebuilt;
+            }
+            foreach (var mr in root.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                var mat = mr.sharedMaterial;
+                if (mat == null) continue;
+                if (mat == m_Font.material) mr.sharedMaterial = m_OnTopText;
+                else if (mat.HasProperty("_ZTest")) mat.SetFloat("_ZTest", Always);   // per-panel Glow materials
+            }
+        }
+
+        void OnFontTextureRebuilt(Font f)
+        {
+            if (f == m_Font && m_OnTopText != null) m_OnTopText.mainTexture = f.material.mainTexture;
         }
 
         void SetCatchCardContent(FishSpecies sp, bool firstDiscovery)
@@ -381,7 +413,14 @@ namespace UpsideDownFishing
                 if (m_BookOpen && !m_BookUsed) { m_BookUsed = true; try { PlayerPrefs.SetInt(BookUsedKey, 1); PlayerPrefs.Save(); } catch { } }
             }
             UpdateBookTag(Time.unscaledDeltaTime);
-            if (XRInput.PrimaryDown(Hand.Left)) { room.Rescan(); ShowToast(Loc.T("Rescanning your room...", "正在重新扫描房间……")); }
+            if (XRInput.PrimaryDown(Hand.Left))
+            {
+                // a rescan rebuilds the sea (every fish in it): never while a fish is on the line or in hand
+                var rs = rod.CurrentState;
+                bool canRescan = (rs == FishingRod.State.Idle || rs == FishingRod.State.Waiting) && (carrier == null || carrier.Held == null);
+                if (canRescan) { room.Rescan(); ShowToast(Loc.T("Rescanning your room...", "正在重新扫描房间……")); }
+                else ShowToast(Loc.T("Finish with this fish before rescanning the room", "先处理完这条鱼，再重新扫描房间"));
+            }
             if (m_BookRoot.gameObject.activeSelf != m_BookOpen) m_BookRoot.gameObject.SetActive(m_BookOpen);
             if (m_BookOpen && XRInput.PrimaryDown(Hand.Right)) { LanguageRequested?.Invoke(); return; }
 

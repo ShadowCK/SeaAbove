@@ -63,6 +63,16 @@ namespace UpsideDownFishing
 
         public void Build(RoomModel room, Transform head)
         {
+            // a rebuild (room rescan) keeps the fish already living in the tank: lift them out of the old
+            // tank before it is destroyed and put them back into the new one at the same spot
+            var keep = new List<(TankFish tf, Vector3 pos, Quaternion rot, Vector3 scale)>();
+            foreach (var tf in m_Fish)
+            {
+                if (tf == null) continue;
+                var t = tf.transform;
+                keep.Add((tf, t.localPosition, t.localRotation, t.localScale));
+                t.SetParent(null, false);
+            }
             for (int i = transform.childCount - 1; i >= 0; i--) Destroy(transform.GetChild(i).gameObject);
             ClearOwnedResources();
             m_Fish.Clear();
@@ -78,6 +88,16 @@ namespace UpsideDownFishing
             BuildBubbles();
             Place(room, head);
             BuildFloorDeck(room, head);
+
+            foreach (var k in keep)
+            {
+                var t = k.tf.transform;
+                t.SetParent(Tank, false);
+                t.localPosition = k.pos;
+                t.localRotation = k.rot;
+                t.localScale = k.scale;
+                m_Fish.Add(k.tf);
+            }
         }
 
         // ---------------------------------------------------------------- placement
