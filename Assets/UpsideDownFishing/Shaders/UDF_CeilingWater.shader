@@ -26,6 +26,7 @@ Shader "UDF/CeilingWater"
         _Choppiness ("Crest Sharpness", Range(0.5,3)) = 1.6
         _WaveTimeScale ("Wave Speed Multiplier", Float) = 0.8
         _DetailStrength ("Capillary Normal Strength", Range(0,2)) = 0.6
+        [NoScaleOffset] _RippleTex ("Capillary Ripples (tileable slope map, set by CeilingWater)", 2D) = "gray" {}
 
         [Header(Light)]
         _CausticNet ("Sunlit Refraction Network", Range(0,3)) = 0.85
@@ -59,6 +60,7 @@ Shader "UDF/CeilingWater"
             #pragma fragment frag
             #pragma multi_compile_instancing
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/EntityLighting.hlsl"
             #include "UDF_Underwater.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
@@ -70,6 +72,7 @@ Shader "UDF/CeilingWater"
                 float _RimDrop, _RimWidth, _FoamBand, _EdgeAlphaFade, _RippleHeight, _RippleSpeed;
             CBUFFER_END
             float4 _UDF_Ripples[4];   // xyz = world pos, w = start time (global, set by CeilingWater)
+            TEXTURE2D(_RippleTex); SAMPLER(sampler_RippleTex);
 
             struct Attributes
             {
@@ -111,6 +114,8 @@ Shader "UDF/CeilingWater"
                 AddWave(xz, Dir(d - 47),   L * 0.43, A * 0.38, t, h, grad);
                 AddWave(xz, Dir(d + 101),  L * 0.29, A * 0.22, t, h, grad);
                 AddWave(xz, Dir(d - 152),  L * 0.19, A * 0.13, t, h, grad);
+                AddWave(xz, Dir(d + 12),   L * 2.4,  A * 0.8,  t, h, grad);   // slow swell: the whole sea breathes
+                // (CeilingWater.SurfaceYAt mirrors these waves on the CPU so the bobber rides them)
             }
 
             void Ripples(float2 xz, float t, out float h, out float2 grad)
@@ -177,7 +182,7 @@ Shader "UDF/CeilingWater"
             // aliases once fp * f approaches 0.5 (Nyquist), which on a ceiling seen at 1-3 m and at grazing
             // angles turns fine detail into heavy stereo flicker. Each fine term fades out (to its average)
             // before it gets there.
-            float AAFade(float cyclesPerMetre, float fp) { return smoothstep(0.4, 0.12, fp * cyclesPerMetre); }
+            float AAFade(float cyclesPerMetre, float fp) { return smoothstep(0.45, 0.2, fp * cyclesPerMetre); }
 
             half4 frag (Varyings i) : SV_Target
             {
@@ -193,10 +198,29 @@ Shader "UDF/CeilingWater"
                 Waves(xz, t, h, g);
                 Ripples(xz, t, hr, gr);
                 g = (g + gr * AAFade(9.0, fp)) * pin;
-                float2 d1 = Dir(_WaveDir + 70), d2 = Dir(_WaveDir - 20);
-                float p1 = dot(d1, xz) * 41.0 - t * 5.1, p2 = dot(d2, xz) * 67.0 - t * 6.7;
-                g += _DetailStrength * (cos(p1) * 0.006 * 41.0 * d1 * AAFade(6.5, fp) + cos(p2) * 0.0028 * 67.0 * d2 * AAFade(10.7, fp)) * 0.12;
-                g += _DetailStrength * (float2(vnoise(xz * 23 + t * 0.9), vnoise(xz * 23 - t * 0.8 + 17)) - 0.5) * 0.18 * AAFade(23.0, fp);
+                float2 gw = g;   // big waves + splash rings only: what the light network follows
+                // capillary ripples: two scales of a baked, mip-mapped slope map drifting in different
+                // directions, nudged by the big waves. Mip + anisotropic filtering keep them crisp up close
+                // and correctly smoothed far away / at grazing angles (no shimmer, no blur cut-off).
+                //
+                // One coherent surface, not layers sliding over each other: both scales are turned so the
+                // map's prevailing ripple direction lines up with the main wave direction, and instead of
+                // scrolling as a whole they travel a little way down-wind and cross-fade between two phases
+                // (flow-map technique), so the ripples appear to form, run and fade in place.
+                float th = radians(_WaveDir) - 0.5;                 // 0.5 rad = the map's prevailing direction
+                float cs = cos(th), sn = sin(th);
+                float2 xr = float2(xz.x * cs + xz.y * sn, -xz.x * sn + xz.y * cs);   // world -> map frame
+                float ph0 = frac(t * 0.35), ph1 = frac(t * 0.35 + 0.5);
+                float blend = abs(1.0 - 2.0 * ph0);                 // 1 when phase 0 resets, 0 at its middle
+                float2 run = float2(0.88, 0.48);                    // down-wind in the map frame
+                float2 uvA = xr / 0.75 + gw * 0.04;
+                float2 uvB = xr / 0.31 + gw * 0.03;
+                float2 rA = lerp(SAMPLE_TEXTURE2D(_RippleTex, sampler_RippleTex, uvA + run * (ph0 * 0.35)).rg,
+                                 SAMPLE_TEXTURE2D(_RippleTex, sampler_RippleTex, uvA + run * (ph1 * 0.35) + 0.37).rg, blend) * 2.0 - 1.0;
+                float2 rB = lerp(SAMPLE_TEXTURE2D(_RippleTex, sampler_RippleTex, uvB + run * (ph0 * 0.5) + 0.61).rg,
+                                 SAMPLE_TEXTURE2D(_RippleTex, sampler_RippleTex, uvB + run * (ph1 * 0.5) + 0.19).rg, blend) * 2.0 - 1.0;
+                float2 r = (rA * 0.11 + rB * 0.07) * 1.25;          // (cross-fading lowers contrast a little)
+                g += _DetailStrength * float2(r.x * cs - r.y * sn, r.x * sn + r.y * cs);   // map -> world
                 float dR;
                 float rim = RimHeight(edge, xz, t, dR);
                 float2 wd = i.wallDir;
@@ -209,16 +233,24 @@ Shader "UDF/CeilingWater"
                 float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
                 float grazing = 1.0 - NdotV;
 
-                // ---- transmission: bright azure, deeper blue at grazing angles
-                half3 trans = lerp(_WaterTint.rgb, _DeepTint.rgb, smoothstep(0.15, 0.9, grazing));
+                // The player stands on the AIR side of this surface (the room), looking into the sea: like looking
+                // down into a pool, upside down. So: see-through overhead, the sea's blue deepening toward grazing
+                // angles, and a reflection of the ROOM that takes over toward grazing angles. There is no caustic
+                // net on a real surface (caustics live on things under the water: fish, kelp, walls, floor).
 
-                // ---- sunlit refraction network: sharp bright lines bent by the surface slope
-                float3 netP = float3(xz.x + g.x * 0.35, 0, xz.y + g.y * 0.35);
-                // the network lines are thin (about 1/6 of a cell): fade toward their mean brightness when tiny
-                // (one network only: each UDF_Caustics call is two 9-cell Voronoi layers, and this shader covers the
-                // whole ceiling at full resolution; a second, finer network cost more than the GPU budget allows)
-                float net = lerp(0.15, UDF_Caustics(netP, _NetScale), AAFade(_NetScale * 6.0, fp));
-                trans += _ScatterColor.rgb * (net * 1.0 + 0.05) * _CausticNet * (1.0 - grazing * 0.6);
+                // ---- into the sea: bright azure overhead, deeper blue at grazing angles; troughs a little darker,
+                // crests a little brighter (the light crosses less water there)
+                half3 trans = lerp(_WaterTint.rgb, _DeepTint.rgb, smoothstep(0.15, 0.9, grazing));
+                float crest = saturate(i.height / max(_WaveHeight, 1e-4) + 0.4);
+                trans *= lerp(0.86, 1.1, crest);
+                // slopes facing the sea light glow, the others dim. This is what makes the surface texture
+                // visible from below: the big waves give a broad undulation, the capillary ripples (full slope g)
+                // a fine pattern of bright and dark facets, like light refracted through a rippled surface.
+                float3 Ls = normalize(_SunDir.xyz);
+                float2 ld = Ls.xz / max(length(Ls.xz), 1e-4);
+                float2 gRip = g - gw;
+                trans *= 1.0 + clamp(dot(gw, ld) * 2.5, -0.15, 0.2) * _CausticNet
+                             + clamp(dot(gRip, ld) * 3.5 + dot(gRip, float2(-ld.y, ld.x)) * 1.2, -0.22, 0.28) * _CausticNet;
 
                 // ---- sparkles: tiny bright glints where capillaries face the viewer
                 // (pixel-sized and moving: these flicker badly unless they are well resolved, so they only
@@ -231,23 +263,27 @@ Shader "UDF/CeilingWater"
                 }
 
                 // ---- light through thin crests
-                float3 Ls = normalize(_SunDir.xyz);
-                float crest = saturate(i.height / max(_WaveHeight, 1e-4) + 0.4);
                 trans += _ScatterColor.rgb * pow(saturate(dot(V, -Ls) * 0.5 + 0.5), 3.0) * crest * _ScatterIntensity * 0.35;
+                trans = UDF_RoomTint(trans, 0.6);
 
-                // ---- reflection + glint
+                // ---- reflection of the real room: PICO light estimation's environment cubemap (unity_SpecCube0, see
+                // RoomLight.cs). A blurred mip bent by the waves reads as a rippled reflection, and the room's lamps
+                // (HDR-bright texels) turn into glints sliding over the wave facets. No estimate: a warm grey room.
                 float3 R = reflect(-V, N);
-                half3 refl = _ReflectColor.rgb * lerp(0.7, 1.0, saturate(-R.y));
+                half3 env = DecodeHDREnvironment(SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, R, 2.5), unity_SpecCube0_HDR);
+                half3 refl = lerp(UDF_RoomTint(half3(0.5, 0.47, 0.43), 1.0), env, _UDF_RoomEnvOn);
+                half3 lampGlint = max(refl - 0.9, 0.0) * (fresnel * 0.8 + 0.12);
                 float3 Lg = normalize(_SpecDir.xyz);
                 float3 dN = abs(ddx(N)) + abs(ddy(N));
                 float nVar = dot(dN, dN);
                 float gloss = _Gloss / (1.0 + _Gloss * nVar);           // Toksvig-style: wider, dimmer glint
                 float spec = min(pow(saturate(dot(N, normalize(Lg + V))), gloss) * _SpecIntensity * sqrt(gloss / _Gloss), 0.8);
 
-                half3 col = lerp(trans, refl, fresnel) + spec;
+                // (a little reflection even straight overhead: the room and its lamps, broken up by the ripples)
+                half3 col = lerp(trans, refl, saturate(fresnel + 0.05)) + spec + lampGlint;
                 half a = lerp(_WaterTint.a, _DeepTint.a, smoothstep(0.1, 0.9, grazing));
                 a = max(a, fresnel);
-                a = saturate(a + spec * 0.3 + net * 0.15);
+                a = saturate(a + spec * 0.3 + dot(lampGlint, half3(0.3, 0.59, 0.11)) * 0.5);
 
                 // ---- foam: rolling bands along the lip, broken by noise, plus fresh splashes
                 float n1 = vnoise(xz * 14 + t * 0.35), n2 = lerp(0.5, vnoise(xz * 41 - t * 0.6), AAFade(41.0, fp));
@@ -255,7 +291,7 @@ Shader "UDF/CeilingWater"
                 float band = _FoamBand * (0.55 + 0.9 * n1);
                 float rolling = 0.5 + 0.5 * sin(edge * 55.0 - t * 2.6 + n1 * 6.0) * AAFade(8.8, fp);    // waves rolling into the wall
                 float foam = smoothstep(band, band * 0.2, edge) * smoothstep(0.3, 0.6, foamNoise + 0.2 * rolling);
-                foam = max(foam, smoothstep(0.035, 0.0, edge) * 0.9);                   // bright meniscus line
+                foam = max(foam, smoothstep(0.012, 0.0, edge) * 0.3);                   // faint meniscus line
                 float rippleFoam = 0;
                 [unroll] for (int k = 0; k < 4; k++)
                 {
@@ -269,12 +305,9 @@ Shader "UDF/CeilingWater"
                     }
                 }
                 foam = saturate(foam + rippleFoam * 0.5);
-                // the lip catches light: brighter, more opaque
-                float lip = saturate(rim / max(_RimDrop, 1e-4));
-                col += _ScatterColor.rgb * lip * 0.25;
-                a = lerp(a, 0.95, lip * 0.5);
-                col = lerp(col, _FoamTint.rgb, foam * _FoamTint.a);
-                a = lerp(a, 1.0, foam * _FoamTint.a);
+                // (no extra brightness on the lip: a bright, thick edge made the sea read as a glass slab)
+                col = lerp(col, UDF_RoomTint(_FoamTint.rgb, 0.6), foam * _FoamTint.a);
+                a = lerp(a, 0.85, foam * _FoamTint.a);
 
                 a *= smoothstep(0.0, _EdgeAlphaFade, edge);
                 return half4(col, saturate(a));

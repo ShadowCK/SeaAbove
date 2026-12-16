@@ -27,7 +27,7 @@ Material:
     m_Floats:
     - _AlphaWrite: 0.5
     - _Falloff: 0.45
-    - _Glow: 0.08
+    - _Glow: 0.03
     - _Intensity: 0.6
     - _Scale: 3.2
     m_Colors:

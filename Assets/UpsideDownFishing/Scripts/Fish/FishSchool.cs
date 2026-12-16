@@ -74,6 +74,12 @@ namespace UpsideDownFishing
         }
 
         /// <summary>The player yanked too early: the engaged fish darts off and the others stay away a while.</summary>
+        /// <summary>Fish close to a splash dart away from it.</summary>
+        public void Startle(Vector3 pos, float radius)
+        {
+            foreach (var f in m_InWater) if (f && f != m_Engaged) f.Startle(pos, radius);
+        }
+
         public void Spook()
         {
             if (m_Engaged == null) return;

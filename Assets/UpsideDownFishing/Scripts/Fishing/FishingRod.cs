@@ -49,6 +49,7 @@ namespace UpsideDownFishing
         public float LineLength { get; private set; }
         public FishAgent HookedFish { get; private set; }
         public string Hint { get; private set; } = "";
+        public FishingAction HintAction { get; private set; } = FishingAction.None;
         /// <summary>Ignore the trigger / rod switching (e.g. while the language window is open).</summary>
         [System.NonSerialized] public bool inputLocked;
         public System.Action<FishAgent> Landed;
@@ -185,6 +186,7 @@ namespace UpsideDownFishing
         void SetState(State s)
         {
             CurrentState = s;
+            HintAction = FishingAction.None;
             m_StateTime = 0;
             if (s != State.Fighting && m_Crank != null) m_Crank.load = 0f;
         }
@@ -193,6 +195,7 @@ namespace UpsideDownFishing
 
         void Update()
         {
+            HintAction = FishingAction.None;
             if (water == null || water.Room == null) return;
             var input = XRInput.Get(hand);
             bool triggerDown = input.trigger > 0.55f;
@@ -213,19 +216,23 @@ namespace UpsideDownFishing
             switch (CurrentState)
             {
                 case State.Idle:
-                    Hint = Loc.T("Hold the trigger, flick the rod FORWARD and let go: the bobber arcs up into the ceiling sea!", "按住扳机，把鱼竿向前一甩，松开扳机：浮漂会划出弧线飞进天花板的海里！");
+                    Hint = XRInput.SimulatedSource != null
+                        ? ActionHint(FishingAction.CastHold, "Hold the left mouse button", "按住鼠标左键")
+                        : ActionHint(FishingAction.CastHold, "Hold the trigger", "按住扳机");
                     ParkBobberAtTip(tip);
                     ShowCastPreview(false, tip);
                     if (triggerPressed) SetState(State.Charging);
                     break;
 
                 case State.Charging:
-                    Hint = Loc.T("Snap the rod forward and let go at its fastest moment!", "向前猛甩，在甩得最快的一瞬间松开扳机！");
+                    Hint = XRInput.SimulatedSource != null
+                        ? ActionHint(FishingAction.CastRelease, "Flick the mouse up and release at the fastest point", "向上快速甩鼠标，在最快时松开左键")
+                        : ActionHint(FishingAction.CastRelease, "Flick the rod forward and release at the fastest point", "向前甩竿，在最快时松开扳机");
                     ParkBobberAtTip(tip);
                     ShowCastPreview(true, tip);
-                    // the rod "loads" as it is flicked: a low hum that grows with tip speed
-                    Haptics.SetBed(hand, 0.08f + 0.45f * Mathf.Clamp01(TipVelocity().magnitude / 4f), 120f);
-                    if (triggerReleased) { ShowCastPreview(false, tip); Cast(tip); }
+                    // the rod "loads" as it is flicked: a low hum that grows with how far the blank is bent
+                    Haptics.SetBed(hand, 0.08f + 0.6f * Mathf.Clamp01(m_FlexOffset.magnitude / (rodLength * 0.15f)), 120f);
+                    if (triggerReleased) { Hint = ""; ShowCastPreview(false, tip); Cast(tip); }
                     break;
 
                 case State.Flying:
@@ -267,6 +274,7 @@ namespace UpsideDownFishing
                 }
 
                 case State.Bite:
+                    HintAction = FishingAction.SetHookDown;
                     Hint = Loc.T("Fish on! Yank the rod DOWN to set the hook!", "上钩了！把鱼竿猛地往下一拉，扎稳鱼钩！");
                     m_BiteWindow -= Time.deltaTime;
                     FloatBobber(0.12f);
@@ -321,6 +329,7 @@ namespace UpsideDownFishing
             if (CurrentState != State.Waiting && CurrentState != State.Bite) school.UpdateLure(m_Lure.position, false);
             UpdateRodBend();
             UpdateLine(m_BentTip);
+            UpdateSpool();
             // the bait wobbles and slowly turns on the leader, like a live shrimp
             if (m_Lure != null && CurrentState != State.Fighting && !(CurrentState == State.Landed && m_Dangle != null))
                 m_Lure.rotation = Quaternion.Euler(Mathf.Sin(Time.time * 2.3f) * 14f, Time.time * 35f, Mathf.Sin(Time.time * 3.1f) * 10f);
@@ -355,7 +364,7 @@ namespace UpsideDownFishing
         bool m_HasPrevTip;
 
         const float SwingWindow = 0.35f;       // seconds of swing kept for the analysis
-        const float PerfectWindow = 0.08f;     // release this soon after the speed peak = perfect
+        const float PerfectWindow = 0.15f;     // release this soon after the speed peak = perfect (people let go ~0.1-0.2 s after it)
 
         void TrackSwing(Vector3 tip)
         {
@@ -367,6 +376,7 @@ namespace UpsideDownFishing
                 Vector3 v = Vector3.Lerp(m_SwingVel, rawV, 1f - Mathf.Exp(-dt / 0.018f));
                 Vector3 rawA = Vector3.ClampMagnitude((v - m_SwingVel) / dt, 400f);
                 m_SwingAcc = Vector3.Lerp(m_SwingAcc, rawA, 1f - Mathf.Exp(-dt / 0.03f));
+                UpdateFlex(tip, dt);
                 m_SwingVel = v;
                 m_Swing.Add(new SwingSample { t = now, v = v, a = m_SwingAcc });
                 int drop = 0;
@@ -376,12 +386,41 @@ namespace UpsideDownFishing
             m_PrevTip = tip; m_PrevTipT = now; m_HasPrevTip = true;
         }
 
+        // -------------------- rod flex --------------------
+        // The blank is a damped spring: when the hand accelerates, the tip lags behind and the rod loads
+        // (bends back); when the hand stops, the tip whips through and springs back. Static deflection is
+        // a / omega^2, so a hard 80 m/s^2 snap bends the tip ~14 cm, about what a light spinning rod does.
+
+        Vector3 m_FlexOffset, m_FlexVel;
+        const float FlexOmega = 24f, FlexZeta = 0.22f;
+        Vector3 FlexTip => m_TipWorld + m_FlexOffset;
+
+        void UpdateFlex(Vector3 tip, float dt)
+        {
+            dt = Mathf.Min(dt, 0.05f);
+            Vector3 axis = tip - transform.position;
+            axis = axis.sqrMagnitude > 1e-6f ? axis.normalized : transform.forward;
+            float h = dt * 0.5f;
+            for (int k = 0; k < 2; k++)
+            {
+                Vector3 a = -FlexOmega * FlexOmega * m_FlexOffset - 2f * FlexZeta * FlexOmega * m_FlexVel - m_SwingAcc;
+                m_FlexVel += a * h;
+                m_FlexOffset += m_FlexVel * h;
+            }
+            // the blank bends sideways but doesn't stretch or shorten
+            m_FlexOffset -= axis * Vector3.Dot(m_FlexOffset, axis);
+            m_FlexVel -= axis * Vector3.Dot(m_FlexVel, axis);
+            float max = rodLength * 0.3f;
+            if (m_FlexOffset.magnitude > max) { m_FlexOffset = m_FlexOffset.normalized * max; m_FlexVel *= 0.5f; }
+        }
+
         struct CastShot
         {
             public Vector3 velocity;   // launch velocity of the bobber
             public float peakSpeed;    // m/s, tip speed at the strongest moment of the swing
             public float snap;         // m/s², how sharply the tip accelerated into that peak
             public float late;         // seconds between the speed peak and the release
+            public float rebound;      // m/s, rod tip springing forward at the release
             public float power;        // 0..1
             public bool perfect;
         }
@@ -404,7 +443,7 @@ namespace UpsideDownFishing
             float now = Time.unscaledTime;
             int peak = -1;
             for (int i = 0; i < m_Swing.Count; i++)
-                if (now - m_Swing[i].t <= 0.25f && (peak < 0 || m_Swing[i].v.sqrMagnitude > m_Swing[peak].v.sqrMagnitude)) peak = i;
+                if (now - m_Swing[i].t <= SwingWindow && (peak < 0 || m_Swing[i].v.sqrMagnitude > m_Swing[peak].v.sqrMagnitude)) peak = i;
             shot.peakSpeed = peak >= 0 ? m_Swing[peak].v.magnitude : 0f;
 
             Vector3 dir;
@@ -442,9 +481,11 @@ namespace UpsideDownFishing
             // power: peak tip speed plus a bonus for a sharp snap; a late release (after the rod has
             // already stopped) loses some of it
             float snap01 = Mathf.InverseLerp(15f, 90f, shot.snap);
-            float timing01 = 1f - Mathf.InverseLerp(PerfectWindow, 0.25f, shot.late);
+            // letting go while the loaded rod springs forward adds its rebound to the throw
+            shot.rebound = shot.peakSpeed >= 1.2f ? Mathf.Max(0f, Vector3.Dot(m_FlexVel, dir)) : 0f;
+            float timing01 = 1f - Mathf.InverseLerp(PerfectWindow, 0.35f, shot.late);
             shot.perfect = shot.peakSpeed >= 3f && shot.late <= PerfectWindow;
-            float speed = (shot.peakSpeed * 0.85f + snap01 * 2.5f) * Mathf.Lerp(0.65f, 1f, timing01) * (shot.perfect ? 1.1f : 1f);
+            float speed = (shot.peakSpeed * 0.85f + snap01 * 2.5f + Mathf.Min(shot.rebound, 4f) * 0.35f) * Mathf.Lerp(0.65f, 1f, timing01) * (shot.perfect ? 1.1f : 1f);
             speed = Mathf.Clamp(speed, 2.2f, 9f);
             shot.power = Mathf.InverseLerp(2.2f, 9f, speed);
             float er = elev * Mathf.Deg2Rad;
@@ -464,7 +505,7 @@ namespace UpsideDownFishing
 
         void ParkBobberAtTip(Vector3 tip)
         {
-            m_Bobber.position = tip + Vector3.up * 0.05f;
+            m_Bobber.position = FlexTip + Vector3.up * 0.05f;
             m_Bobber.rotation = Quaternion.identity;
             m_Lure.position = m_Bobber.position + Vector3.up * 0.06f;
         }
@@ -487,7 +528,8 @@ namespace UpsideDownFishing
                 p.x = c.x; p.z = c.y;
                 vel.x *= -0.3f; vel.z *= -0.3f;
             }
-            if (p.y >= water.SurfaceY - 0.02f) { p.y = water.SurfaceY - 0.02f; return true; }
+            float surf = water.SurfaceYAt(p.x, p.z) - 0.02f;   // the waves, not the flat plane
+            if (p.y >= surf) { p.y = surf; return true; }
             return false;
         }
 
@@ -495,7 +537,7 @@ namespace UpsideDownFishing
         {
             var shot = SolveCast(tip);
             m_BobberVel = shot.velocity;
-            m_Bobber.position = tip;
+            m_Bobber.position = FlexTip;
             sfx?.Play(SfxBank.Cast, tip);
             Haptics.Play(hand, Hx.Cast, Mathf.Lerp(0.55f, 1f, shot.power));
             if (shot.perfect)
@@ -504,7 +546,7 @@ namespace UpsideDownFishing
                 Haptics.Play(hand, Hx.Cast, 1f);
             }
             Debug.Log($"[UDF] Cast peak={shot.peakSpeed:F2}m/s snap={shot.snap:F0}m/s2 late={shot.late * 1000f:F0}ms " +
-                      $"power={shot.power:F2} perfect={shot.perfect} launch={shot.velocity.magnitude:F2}m/s " +
+                      $"rebound={shot.rebound:F2}m/s power={shot.power:F2} perfect={shot.perfect} launch={shot.velocity.magnitude:F2}m/s " +
                       $"elev={Mathf.Asin(Mathf.Clamp(shot.velocity.normalized.y, -1f, 1f)) * Mathf.Rad2Deg:F0}deg");
             SetState(State.Flying);
         }
@@ -529,7 +571,7 @@ namespace UpsideDownFishing
 
             // exactly where letting go right now would send it (same swing analysis as the real cast)
             Vector3 vel = SolveCast(tip).velocity;
-            Vector3 p = tip;
+            Vector3 p = FlexTip;
             m_PreviewPts.Clear();
             m_PreviewPts.Add(p);
             const float dt = 1f / 60f;
@@ -546,7 +588,7 @@ namespace UpsideDownFishing
             if (landed)
             {
                 float r = 0.13f + 0.015f * Mathf.Sin(Time.unscaledTime * 5f);
-                float y = water.SurfaceY - 0.025f;
+                float y = water.SurfaceYAt(p.x, p.z) - 0.025f;
                 for (int i = 0; i < 33; i++)
                 {
                     float a = i / 32f * Mathf.PI * 2f;
@@ -558,14 +600,30 @@ namespace UpsideDownFishing
         void FlyBobber()
         {
             Vector3 p = m_Bobber.position;
+            Vector3 impactVel = m_BobberVel;
             bool splashed = StepBobber(ref p, ref m_BobberVel, m_StateTime, Time.deltaTime);
             m_Bobber.position = p;
-            m_Lure.position = p + Vector3.up * 0.06f;
+            // in the air the bobber turns into its flight path, the bait trailing behind it
+            Vector3 vdir = m_BobberVel.sqrMagnitude > 0.25f ? m_BobberVel.normalized : Vector3.up;
+            m_Bobber.rotation = Quaternion.Slerp(m_Bobber.rotation, Quaternion.FromToRotation(Vector3.up, vdir), 1f - Mathf.Exp(-Time.deltaTime * 10f));
+            m_Lure.position = p - vdir * 0.06f;
             if (splashed)
             {
-                SplashFx.Play(p, 0.35f);
-                sfx?.Play(SfxBank.Splash, p);
-                Haptics.Play(hand, Hx.Splashdown);
+                // how hard it hits decides the splash, the sound, the thump in the hand and how deep it plunges
+                float impact = impactVel.magnitude;
+                float k = Mathf.InverseLerp(1.5f, 7f, impact);
+                SplashFx.Play(p, Mathf.Lerp(0.2f, 0.75f, k));
+                sfx?.Play(SfxBank.Splash, p, Mathf.Lerp(0.45f, 1f, k));
+                Haptics.Play(hand, Hx.Splashdown, Mathf.Lerp(0.5f, 1f, k));
+                CeilingWater.AddRipple(p);
+                school.Startle(p, Mathf.Lerp(0.35f, 0.9f, k));   // a hard landing scatters nearby fish
+                m_FloatBase = p;
+                m_SettleY = 0f;
+                m_SettleVel = Mathf.Max(0f, impactVel.y) * 0.12f + impact * 0.05f;   // + = deeper into the (inverted) water
+                m_SettleTilt = Mathf.Lerp(12f, 40f, k);
+                m_SettleTime = 0f;
+                Vector3 hv = new Vector3(impactVel.x, 0f, impactVel.z);
+                m_SettleAxis = hv.sqrMagnitude > 1e-4f ? Vector3.Cross(Vector3.up, hv.normalized) : Vector3.right;
                 SetState(State.Waiting);
             }
             if (m_StateTime > 4f) StartRetrieve();
@@ -577,12 +635,24 @@ namespace UpsideDownFishing
             float bob = Mathf.Sin(Time.time * 2.2f) * 0.006f;
             float twitch = Mathf.Max(0, m_Twitch) * 0.04f;
             m_Twitch -= Time.deltaTime * 4f;
-            p.y = water.SurfaceY - 0.02f + bob + twitch + pulledIn;
-            m_Bobber.position = Vector3.Lerp(m_Bobber.position, p, Time.deltaTime * 12f);
-            m_Bobber.rotation = Quaternion.Euler(180, 0, 0); // hangs upside down under the surface
+            // rides the swell (same waves as the shader) plus a small bob of its own
+            p.y = water.SurfaceYAt(p.x, p.z) - 0.02f + bob * 0.5f + twitch + pulledIn;
+            if ((m_FloatBase - m_Bobber.position).sqrMagnitude > 0.09f) m_FloatBase = m_Bobber.position;
+            m_FloatBase = Vector3.Lerp(m_FloatBase, p, Time.deltaTime * 12f);
+            // after splashdown: plunges in, pops back out past the waterline and rocks until it settles
+            float dt = Mathf.Min(Time.deltaTime, 0.05f);
+            const float w = 11f, z = 0.28f;
+            m_SettleVel += (-w * w * m_SettleY - 2f * z * w * m_SettleVel) * dt;
+            m_SettleY += m_SettleVel * dt;
+            m_SettleTime += dt;
+            m_Bobber.position = m_FloatBase + Vector3.up * m_SettleY;
+            float rock = m_SettleTilt * Mathf.Exp(-m_SettleTime * 2.5f) * Mathf.Sin(m_SettleTime * 13f);
+            m_Bobber.rotation = Quaternion.AngleAxis(rock, m_SettleAxis) * Quaternion.Euler(180, 0, 0); // hangs upside down under the surface
             m_Lure.position = m_Bobber.position + Vector3.up * (0.28f + Mathf.Sin(Time.time * 1.7f) * 0.02f);
         }
         float m_Twitch;
+        Vector3 m_FloatBase, m_SettleAxis = Vector3.right;
+        float m_SettleY, m_SettleVel, m_SettleTilt, m_SettleTime;
         float m_WaitTurns;
         float m_DragBuzz;
 
@@ -1069,36 +1139,43 @@ namespace UpsideDownFishing
 
         string FightHint(FishFight f, bool cranking, bool otherTracked, bool tired)
         {
+            HintAction = FishingAction.None;
             int dragPct = Mathf.RoundToInt(Drag * 100);
-            if (m_Crank != null && !cranking && otherTracked && f.Move != FishMove.Rush && !f.JumpTelegraph && f.JumpAir < 0)
-                return Loc.T("Grab the reel crank with your left hand (grip) and wind it in circles!", "用左手（握持键）抓住摇把，转圈摇轮！");
             bool coach = FishFight.ShowsHints(f.Species);
             if (m_PointingAtFish && coach) return Loc.T("Don't point the rod tip at the fish! Hold the rod at an angle to the line", "别把竿尖对着鱼！让鱼竿和鱼线保持一个夹角");
             if (Tension > 0.95f && coach) return Loc.T($"Line's about to snap! Reel slower, or push the left stick down to loosen the drag ({dragPct}%)", $"线快断了！摇慢一点，或者把左摇杆往下推调松卸力（{dragPct}%）");
             if (LineLength > maxLineLength * 0.85f) return Loc.T("Almost out of line! Push the left stick up to tighten the drag", "线快放完了！把左摇杆往上推，调紧卸力");
-            if (tired) return Loc.T("It's worn out! Reel it in and pull it out of the water!", "它没力气了！收线，把它拉出水面！");
+            if (m_Crank != null && !cranking && otherTracked && f.Move != FishMove.Rush && !f.JumpTelegraph && f.JumpAir < 0)
+                return ActionHint(FishingAction.Reel, "Grip the crank with your left hand and turn it", "左手按握持键抓摇把，转圈收线");
+            if (tired) return ActionHint(FishingAction.Reel, "Reel in and lift the fish out", "收线，把鱼拉出水面");
             // harder fish: no coaching, except for a move the player hasn't mastered yet
             if (!coach && (f.Move == FishMove.Steady || IsLearned(f.Move))) return "";
             switch (f.Move)
             {
                 case FishMove.Rush:
-                    if (!f.CounterOk) return Loc.T("Stop cranking! You'll snap the line", "别摇了！线会断的");
-                    return f.Phase == FightPhase.LastStand ? Loc.T("Last stand! Hold steady, don't crank!", "最后的挣扎！稳住，别摇轮！") : Loc.T("It's making a run! Stop cranking, keep the rod up", "它在冲刺！停止摇轮，把竿举高");
+                    if (!f.CounterOk) return ActionHint(FishingAction.StopReeling, "Stop reeling! The line may snap", "停止摇轮！小心断线");
+                    return ActionHint(FishingAction.StopReeling, "Stop reeling; keep the rod up", "停止摇轮，把竿举高");
                 case FishMove.Rest:
-                    return Loc.T("It's resting. Reel fast now!", "它在休息，赶紧快速收线！");
+                    return ActionHint(FishingAction.Reel, "Reel fast now!", "现在快速收线！");
                 case FishMove.SideRun:
                 {
                     string right = Loc.T("right", "右"), left = Loc.T("left", "左");
-                    string run = f.SideDir > 0 ? right : left, back = f.SideDir > 0 ? left : right;
-                    return f.CounterOk ? Loc.T($"Hold it! Keep pulling it back to the {back}", $"稳住！继续往{back}拉回来") : Loc.T($"It's running {run}! Pull the rod to the {back}", $"它往{run}冲了！把鱼竿往{back}拉");
+                    string back = f.SideDir > 0 ? left : right;
+                    return ActionHint(FishingAction.PullLeft, $"Pull the rod to the {back}", $"把鱼竿往{back}拉");
                 }
                 case FishMove.HeadShake:
-                    return f.CounterOk ? Loc.T("Head shake! Keep the line tight!", "它在甩头！保持鱼线绷紧！") : Loc.T("Line's too slack, the hook is slipping! Reel!", "鱼线太松，鱼钩要滑脱了！快收线！");
+                    return f.CounterOk ? Loc.T("Head shake! Keep the line tight!", "它在甩头！保持鱼线绷紧！") : ActionHint(FishingAction.Reel, "Line slack! Reel to keep the hook in", "鱼线太松！收线，防止脱钩");
                 case FishMove.Jump:
-                    return f.JumpTelegraph ? Loc.T("It's about to jump! Get ready to bow", "它要跳了！准备送竿") : Loc.T("Bow! Thrust the rod tip toward the fish!", "送竿！把竿尖朝鱼的方向送出去！");
+                    return f.JumpTelegraph ? Loc.T("It's about to jump! Get ready to bow", "它要跳了！准备送竿") : ActionHint(FishingAction.BowTowardFish, "Push the rod tip toward the fish", "把竿尖朝鱼送出去");
             }
             if (f.HookHold < 0.4f) return Loc.T("The hook is loosening. Keep the line tight!", "鱼钩在松动，保持鱼线绷紧！");
             return Loc.T("Pull the rod down to drag it closer, reel as you raise it again", "压低鱼竿把鱼拉近，抬竿时顺势收线");
+        }
+
+        string ActionHint(FishingAction action, string english, string chinese)
+        {
+            HintAction = action;
+            return Loc.T(english, chinese);
         }
 
         void EndFight(bool escaped)
@@ -1339,7 +1416,7 @@ namespace UpsideDownFishing
             }
 
             if (m_HangTime > 0.4f) carrier.Offer(fish);
-            Hint = carrier.Near == fish ? Loc.T("Squeeze the grip to grab it!", "按下握持键抓住它！") : Loc.T("Swing the fish close and reach for it with your left hand", "把鱼荡近一点，用左手去抓");
+            Hint = carrier.Near == fish ? ActionHint(FishingAction.GrabFish, "Squeeze the grip to grab it!", "按握持键抓鱼！") : Loc.T("Swing the fish close and reach for it with your left hand", "把鱼荡近一点，用左手去抓");
         }
 
         void StartRetrieve()
@@ -1356,6 +1433,7 @@ namespace UpsideDownFishing
             m_Line.enabled = show;
             m_Leader.enabled = show && CurrentState != State.Retrieving;
             m_Bobber.gameObject.SetActive(true);
+            SimulateRope(tip, m_Bobber.position, Time.deltaTime);
             if (!show) return;
 
             Vector3 end = m_Bobber.position;
@@ -1383,11 +1461,127 @@ namespace UpsideDownFishing
                     // a loose line wavers in the air
                     p += flutterDir * Mathf.Sin(t * Mathf.PI * 3f + Time.time * 7f) * bell * m_LineSag * 0.12f;
                 }
+                if (m_RopeBlend > 0.001f) p = Vector3.Lerp(p, m_Rope[i], m_RopeBlend);
                 m_LinePts[i] = p;
                 m_Line.SetPosition(i, p);
             }
             m_Leader.SetPosition(0, m_Bobber.position);
             m_Leader.SetPosition(1, m_Lure.position);
+        }
+
+        // -------------------- line as a rope --------------------
+        // While the bobber flies the line pays out of the spool and trails behind it in the air; while
+        // waiting it hangs slack and drifts up (this world's anti-gravity). A Verlet rope pinned at the tip
+        // and the bobber; inextensible but free to go slack. The fight keeps its tension-driven curve and the
+        // two are cross-faded.
+
+        Vector3[] m_Rope, m_RopePrev;
+        float m_LineOut, m_SpoolSpeed, m_RopeBlend, m_SpoolLevel;
+        AudioSource m_SpoolSrc;
+
+        bool RopeState => CurrentState == State.Flying || CurrentState == State.Waiting || CurrentState == State.Bite || CurrentState == State.Retrieving;
+
+        void SimulateRope(Vector3 tip, Vector3 end, float dt)
+        {
+            int n = m_Line.positionCount;
+            float dist = Vector3.Distance(tip, end);
+            m_RopeBlend = Mathf.MoveTowards(m_RopeBlend, RopeState ? 1f : 0f, Time.deltaTime * 5f);
+            if (m_Rope == null || m_Rope.Length != n || CurrentState == State.Idle || CurrentState == State.Charging)
+            {
+                if (m_Rope == null || m_Rope.Length != n) { m_Rope = new Vector3[n]; m_RopePrev = new Vector3[n]; }
+                for (int i = 0; i < n; i++) m_Rope[i] = m_RopePrev[i] = Vector3.Lerp(tip, end, i / (n - 1f));
+                m_LineOut = dist; m_SpoolSpeed = 0f;
+                return;
+            }
+            dt = Mathf.Clamp(dt, 1e-4f, 1f / 30f);
+
+            float before = m_LineOut;
+            switch (CurrentState)
+            {
+                case State.Flying: m_LineOut = Mathf.Max(m_LineOut, dist * 1.03f + 0.05f); break;              // the spool gives freely
+                case State.Waiting:
+                case State.Bite: m_LineOut = Mathf.Clamp(m_LineOut, dist * 1.02f, dist * 1.12f); break;        // a little slack
+                case State.Retrieving: m_LineOut = Mathf.Max(dist, Mathf.Min(m_LineOut, dist * 1.01f)); break;
+                default: m_LineOut = dist; break;
+            }
+            m_SpoolSpeed = Mathf.Max(0f, m_LineOut - before) / dt;
+            float seg = m_LineOut / (n - 1);
+
+            Vector3 drift = Vector3.up * antiGravity * 0.25f * dt * dt;
+            float tNow = Time.time;
+            for (int i = 1; i < n - 1; i++)
+            {
+                Vector3 cur = m_Rope[i];
+                Vector3 vel = (cur - m_RopePrev[i]) * 0.985f;                          // air drag
+                // a light breeze ripples the line
+                Vector3 wind = new Vector3(Mathf.Sin(tNow * 1.3f + i * 0.45f), 0f, Mathf.Cos(tNow * 1.1f + i * 0.37f)) * (0.02f * dt * dt);
+                m_RopePrev[i] = cur;
+                m_Rope[i] = cur + vel + drift + wind;
+            }
+            for (int it = 0; it < 10; it++)
+            {
+                m_Rope[0] = tip; m_Rope[n - 1] = end;
+                for (int j = 0; j < n - 1; j++)
+                {
+                    Vector3 d = m_Rope[j + 1] - m_Rope[j];
+                    float len = d.magnitude;
+                    if (len <= seg || len < 1e-6f) continue;                          // slack is allowed, stretch is not
+                    Vector3 corr = d * ((len - seg) / len);
+                    if (j == 0) m_Rope[1] -= corr;
+                    else if (j + 1 == n - 1) m_Rope[j] += corr;
+                    else { m_Rope[j] += corr * 0.5f; m_Rope[j + 1] -= corr * 0.5f; }
+                }
+            }
+            m_Rope[0] = tip; m_Rope[n - 1] = end;
+        }
+
+        /// <summary>Line leaving the spool: a whir that rises with the speed, and a fine buzz in the hand.</summary>
+        void UpdateSpool()
+        {
+            float target = CurrentState == State.Flying ? Mathf.Clamp01(m_SpoolSpeed / 6f) : 0f;
+            m_SpoolLevel = Mathf.Lerp(m_SpoolLevel, target, 1f - Mathf.Exp(-Time.deltaTime * (target > m_SpoolLevel ? 25f : 8f)));
+            if (m_SpoolSrc == null)
+            {
+                var go = new GameObject("SpoolWhir");
+                go.transform.SetParent(m_Reel != null ? m_Reel : transform, false);
+                m_SpoolSrc = go.AddComponent<AudioSource>();
+                m_SpoolSrc.clip = MakeSpoolClip();
+                m_SpoolSrc.loop = true;
+                m_SpoolSrc.playOnAwake = false;
+                m_SpoolSrc.spatialBlend = 0.8f;
+                m_SpoolSrc.minDistance = 0.3f;
+                m_SpoolSrc.maxDistance = 5f;
+                m_SpoolSrc.volume = 0f;
+            }
+            if (m_SpoolLevel > 0.01f)
+            {
+                if (!m_SpoolSrc.isPlaying) m_SpoolSrc.Play();
+                m_SpoolSrc.volume = m_SpoolLevel * 0.45f;
+                m_SpoolSrc.pitch = 0.7f + 0.8f * m_SpoolLevel;
+                Haptics.SetBed(hand, 0.05f + 0.22f * m_SpoolLevel, 320f);
+            }
+            else if (m_SpoolSrc.isPlaying) m_SpoolSrc.Stop();
+        }
+
+        static AudioClip MakeSpoolClip()
+        {
+            // 0.5 s loop: whooshy noise, a whirring tone (integer cycles so it loops cleanly) and the line
+            // slapping the guides at 60 Hz
+            const int rate = 44100, len = rate / 2;
+            var data = new float[len];
+            var rnd = new System.Random(7);
+            float lp = 0f;
+            for (int i = 0; i < len; i++)
+            {
+                float t = i / (float)rate;
+                lp += ((float)rnd.NextDouble() * 2f - 1f - lp) * 0.25f;
+                float tone = Mathf.Sin(2f * Mathf.PI * 240f * t) * 0.5f + Mathf.Sin(2f * Mathf.PI * 480f * t) * 0.2f;
+                float slap = 0.6f + 0.4f * Mathf.Sin(2f * Mathf.PI * 60f * t);
+                data[i] = (lp * 0.7f + tone * 0.25f) * slap * 0.6f;
+            }
+            var clip = AudioClip.Create("SpoolWhir", len, 1, rate, false);
+            clip.SetData(data, 0);
+            return clip;
         }
 
         void UpdateRodBend()
@@ -1401,6 +1595,12 @@ namespace UpsideDownFishing
                      : m_PointingAtFish ? 0.08f                     // stiff: no cushion
                      : Mathf.Clamp01(Tension) * 0.9f;
                 dirLocal = transform.InverseTransformDirection((m_Bobber.position - m_TipWorld).normalized);
+            }
+            else if (m_FlexOffset.sqrMagnitude > 1e-8f)
+            {
+                // free rod: show the spring flex (RodLocalTip moves the tip by bend * 0.3 * rodLength)
+                bend = Mathf.Clamp01(m_FlexOffset.magnitude / (rodLength * 0.3f));
+                dirLocal = transform.InverseTransformDirection(m_FlexOffset.normalized);
             }
             RebuildRodMesh(bend, dirLocal);
             // the line leaves the BENT tip (where the tip-top actually is)

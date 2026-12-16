@@ -12,8 +12,23 @@ namespace UpsideDownFishing
 
         /// <summary>Every live fish (small list; used to find loose fish near the hand).</summary>
         public static readonly System.Collections.Generic.List<FishAgent> All = new System.Collections.Generic.List<FishAgent>();
-        void OnEnable() { if (!All.Contains(this)) All.Add(this); }
-        void OnDisable() { All.Remove(this); }
+        void OnEnable()
+        {
+            if (!All.Contains(this)) All.Add(this);
+            if (m_Mat != null) m_Mat.SetFloat(SwimSpeedId, 0f);          // back from the tank: UpdateBody drives the tail again
+        }
+        void OnDisable()
+        {
+            All.Remove(this);
+            // asleep (e.g. living in the aquarium): hand the tail back to the shader's own clock, body straight
+            if (m_Mat != null)
+            {
+                m_Mat.SetFloat(SwimSpeedId, m_BaseSwimSpeed);
+                m_Mat.SetFloat(SwimAmpId, m_BaseAmp);
+                m_Mat.SetFloat(BendId, 0f);
+                m_Mat.SetFloat(RollId, 0f);
+            }
+        }
 
         /// <summary>Out of the sea and free in the room (can be grabbed by hand).</summary>
         public bool IsLoose => CurrentState == State.Landing || CurrentState == State.Floating;
@@ -37,6 +52,17 @@ namespace UpsideDownFishing
         float m_PeckClock, m_PeckInterval;
         bool m_Faked;
 
+        // body motion (see UpdateBody): tail beat follows the real speed, the body curves and banks in turns
+        Material m_Mat;
+        float m_BaseAmp, m_BaseSwimSpeed, m_TailPhase, m_Bend, m_Roll, m_ActualSpeed, m_YawRate;
+        Vector3 m_PrevPos, m_PrevFwd;
+        bool m_HasPrev;
+        // burst-and-coast: a few strong tail beats, then a glide
+        float m_SpeedMul = 1f, m_SpeedMulTarget = 1f, m_BurstTimer;
+        bool m_Bursting;
+        static readonly int SwimPhaseId = Shader.PropertyToID("_SwimPhase"), SwimAmpId = Shader.PropertyToID("_SwimAmp"),
+                            SwimSpeedId = Shader.PropertyToID("_SwimSpeed"), BendId = Shader.PropertyToID("_Bend"), RollId = Shader.PropertyToID("_Roll");
+
         public const int RoomLayer = 30;
 
         public System.Action<FishAgent> Bit;      // raised when the fish truly bites
@@ -55,7 +81,12 @@ namespace UpsideDownFishing
             float r0 = Random.value;
             transform.position = new Vector3(p.x, Mathf.Lerp(WaterMinY, WaterMaxY, r0 * r0), p.y);
             transform.rotation = Quaternion.LookRotation(Random.onUnitSphere.Flat(), m_UpVector);
-            GetComponent<MeshRenderer>().material.SetFloat("_SwimPhase", Random.value * 10f);
+            m_Mat = GetComponent<MeshRenderer>().material;
+            m_BaseAmp = m_Mat.GetFloat(SwimAmpId);
+            m_BaseSwimSpeed = m_Mat.GetFloat(SwimSpeedId);
+            m_Mat.SetFloat(SwimSpeedId, 0f);          // the tail phase is driven from here (UpdateBody)
+            m_TailPhase = Random.value * 10f;
+            m_BurstTimer = Random.Range(0f, 2f);
             PickWaterTarget();
             SetState(State.Swimming);
         }
@@ -202,7 +233,8 @@ namespace UpsideDownFishing
                     if (CurrentState == State.Escaping && m_StateTime > 2.5f) { m_Speed = Species.swimSpeed; SetState(State.Swimming); }
                     m_RetargetTimer -= Time.deltaTime;
                     if (m_RetargetTimer <= 0 || (m_Target - transform.position).sqrMagnitude < 0.04f) PickWaterTarget();
-                    Steer(m_Target, m_Speed, 2.0f);
+                    UpdateBurstCoast();
+                    Steer(m_Target, m_Speed * m_SpeedMul, 2.0f);
                     break;
 
                 case State.Approaching:
@@ -258,6 +290,78 @@ namespace UpsideDownFishing
                     SteerInRoom();
                     break;
             }
+        }
+
+        /// <summary>Real fish rarely cruise at a constant speed: a burst of beats, then a glide.</summary>
+        void UpdateBurstCoast()
+        {
+            m_BurstTimer -= Time.deltaTime;
+            if (m_BurstTimer <= 0f)
+            {
+                m_Bursting = !m_Bursting;
+                m_SpeedMulTarget = m_Bursting ? Random.Range(1.4f, 1.9f) : Random.Range(0.45f, 0.7f);
+                m_BurstTimer = m_Bursting ? Random.Range(0.35f, 0.7f) : Random.Range(0.8f, 2.2f);
+            }
+            m_SpeedMul = Mathf.Lerp(m_SpeedMul, m_SpeedMulTarget, 1f - Mathf.Exp(-Time.deltaTime * (m_Bursting ? 6f : 1.5f)));
+        }
+
+        /// <summary>Something hit the water nearby (the bobber): dart away from it.</summary>
+        public void Startle(Vector3 from, float radius)
+        {
+            if (CurrentState != State.Swimming) return;
+            Vector3 away = transform.position - from;
+            away.y = 0f;
+            float d = away.magnitude;
+            if (d > radius) return;
+            away = d > 1e-3f ? away / d : Random.onUnitSphere.Flat();
+            var p = transform.position + away * Random.Range(0.8f, 1.4f);
+            var xz = m_Room.ClampInside(new Vector2(p.x, p.z), 0.25f + Species.length * 0.5f);
+            m_Target = new Vector3(xz.x, transform.position.y, xz.y);
+            m_RetargetTimer = Random.Range(2f, 4f);
+            m_Bursting = true;
+            m_SpeedMul = m_SpeedMulTarget = Mathf.Lerp(3.2f, 2.2f, d / Mathf.Max(radius, 1e-3f));
+            m_BurstTimer = 0.6f;
+        }
+
+        void LateUpdate() => UpdateBody();
+
+        /// <summary>
+        /// Swimming body motion from the fish's actual movement: the tail beats faster and wider the faster it
+        /// goes (almost still while gliding), the body curves into a turn and banks into it. Hooked / held fish
+        /// beat hard and straighten out (the fight code adds its own thrash).
+        /// </summary>
+        void UpdateBody()
+        {
+            if (m_Mat == null) return;
+            float dt = Time.deltaTime;
+            if (dt <= 0f) return;
+            Vector3 pos = transform.position, fwd = transform.forward;
+            if (!m_HasPrev) { m_PrevPos = pos; m_PrevFwd = fwd; m_HasPrev = true; }
+            float speed = Mathf.Min((pos - m_PrevPos).magnitude / dt, 10f);
+            float yaw = Vector3.SignedAngle(m_PrevFwd, fwd, transform.up) * Mathf.Deg2Rad / dt;
+            m_PrevPos = pos; m_PrevFwd = fwd;
+            m_ActualSpeed = Mathf.Lerp(m_ActualSpeed, speed, 1f - Mathf.Exp(-dt * 8f));
+            m_YawRate = Mathf.Lerp(m_YawRate, Mathf.Clamp(yaw, -6f, 6f), 1f - Mathf.Exp(-dt * 6f));
+
+            bool free = CurrentState != State.Hooked && CurrentState != State.Held && CurrentState != State.Landing;
+            float cruise = Mathf.Max(Species.swimSpeed, 0.05f);
+            float k = free ? Mathf.Clamp01(m_ActualSpeed / (cruise * 1.8f)) : 1f;
+            float turn = free ? Mathf.Abs(m_YawRate) : 0f;
+            float beatHz = free ? Mathf.Lerp(0.5f, 3.2f, k) + turn * 0.25f : 4f;
+            float ampK = free ? Mathf.Lerp(0.3f, 1.25f, k) + Mathf.Min(turn * 0.12f, 0.4f) : 1.3f;
+            m_TailPhase += beatHz * 2f * Mathf.PI * dt;
+            if (m_TailPhase > 1000f) m_TailPhase -= 200f * Mathf.PI;   // keep float precision, same phase
+
+            float L = Mathf.Max(Species.length, 0.05f);
+            float bendTarget = free ? Mathf.Clamp(m_YawRate * 1.2f, -4f, 4f) * Mathf.Clamp(0.3f / L, 0.4f, 1.5f) : 0f;
+            float rollTarget = free ? Mathf.Clamp(-m_YawRate * 0.22f, -0.5f, 0.5f) : 0f;
+            m_Bend = Mathf.Lerp(m_Bend, bendTarget, 1f - Mathf.Exp(-dt * 5f));
+            m_Roll = Mathf.Lerp(m_Roll, rollTarget, 1f - Mathf.Exp(-dt * 4f));
+
+            m_Mat.SetFloat(SwimPhaseId, m_TailPhase);
+            m_Mat.SetFloat(SwimAmpId, m_BaseAmp * ampK);
+            m_Mat.SetFloat(BendId, m_Bend);
+            m_Mat.SetFloat(RollId, m_Roll);
         }
 
         void PickWaterTarget()

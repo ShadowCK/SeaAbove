@@ -84,18 +84,18 @@ Shader "UDF/WaterVolume"
                 // a soft glow toward straight up (sun high above the inverted sea)
                 col += _ShallowWater.rgb * pow(saturate(dir.y), 6.0) * 0.12;
 
-                // ---- light shafts: 4 samples along the in-water segment
+                // ---- light shafts: 2 samples along the in-water segment (the beams are very smooth)
                 float shaft = 0;
-                [unroll] for (int s = 0; s < 4; s++)
+                [unroll] for (int s = 0; s < 2; s++)
                 {
-                    float f = (s + 0.5) / 4.0;
+                    float f = (s + 0.5) / 2.0;
                     float3 q = lerp(entry, p, f);
                     float hFade = 1.0 - saturate((q.y - _SurfaceY) / max(_Depth, 0.01));
                     // beams slant slightly: sample the pattern at the point they entered the surface
                     float2 bq = q.xz - float2(0.25, 0.15) * (q.y - _SurfaceY);
                     shaft += beams(bq * 1.4, t) * hFade;
                 }
-                shaft = shaft / 4.0 * saturate(pathLen * 0.8);
+                shaft = shaft / 2.0 * saturate(pathLen * 0.8);
                 col += _ShaftColor.rgb * shaft * _ShaftIntensity;
 
                 return half4(col, _Alpha);

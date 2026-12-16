@@ -12,6 +12,19 @@ float4 _UDF_DeepWater;      // rgb
 float4 _UDF_Absorption;     // rgb, 1/m
 float4 _UDF_SeaLightDir;    // xyz = direction TO the light (points down, toward the surface)
 float4 _UDF_SeaLightColor;
+// Real room lighting from PICO light estimation (RoomLight.cs): rgb = tint * exposure, a = 1 once set.
+// Unset globals read as 0, so a = 0 means "no estimate yet" and leaves colours untouched.
+float4 _UDF_RoomLight;
+// 1 once RoomLight has a real room cubemap from light estimation (bound as the environment reflection,
+// unity_SpecCube0); 0 = fall back to a flat room colour.
+float  _UDF_RoomEnvOn;
+
+// Matches virtual surfaces to how bright / warm the real room is; amount 0..1.
+half3 UDF_RoomTint(half3 col, half amount)
+{
+    half3 k = _UDF_RoomLight.a > 0.5 ? (half3)_UDF_RoomLight.rgb : half3(1, 1, 1);
+    return col * lerp(half3(1, 1, 1), k, amount);
+}
 
 float2 udf_hash22(float2 p)
 {
@@ -45,6 +58,16 @@ float UDF_Caustics(float3 positionWS, float scale)
     float ca = saturate(1.0 - smoothstep(0.0, 0.18, a));
     float cb = saturate(1.0 - smoothstep(0.0, 0.22, b));
     return ca * ca * 0.6 + cb * cb * 0.4 + ca * cb * 0.8;
+}
+
+// One-layer version (half the cost) for large screen areas such as walls and the floor.
+float UDF_Caustics1(float3 positionWS, float scale)
+{
+    float t = _Time.y;
+    float2 p = positionWS.xz * scale;
+    float a = udf_causticLayer(p + float2(t * 0.11, t * 0.07), t * 0.9);
+    float ca = saturate(1.0 - smoothstep(0.0, 0.2, a));
+    return ca * ca * 1.1;
 }
 
 // Length of the view ray inside the water (the camera is always below the surface).

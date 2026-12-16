@@ -44,7 +44,7 @@ MonoBehaviour:
   selfAdaptiveSharpening: 0
   handTrackingSupportType: 0
   environmentDepth: 0
-  lightEstimation: 0
+  lightEstimation: 1
   lightEstimationTextureResolution: 0
   objectTracking: 0
   keyboardPassthrough: 0

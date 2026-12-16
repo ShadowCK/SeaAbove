@@ -59,6 +59,7 @@ namespace UpsideDownFishing
             if (!UnityEngine.XR.XRSettings.isDeviceActive) m_Head.backgroundColor = new Color(0.78f, 0.74f, 0.7f, 1);
 #endif
 
+            Make<RoomLight>("RoomLight");   // virtual layer follows the real room's brightness / colour
             Make<GazeProvider>("Gaze").head = m_Head;
             m_Collection = Make<CollectionManager>("Collection");
             if (resetSaveOnStart) m_Collection.ResetProgress();

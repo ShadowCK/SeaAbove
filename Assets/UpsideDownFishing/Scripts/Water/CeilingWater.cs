@@ -34,6 +34,12 @@ namespace UpsideDownFishing
             Shader.SetGlobalVectorArray(RipplesId, s_Ripples);
 
             var surfaceMat = UDFAssets.New(UDFAssets.CeilingWater);
+            m_SurfaceMat = surfaceMat;
+            StartRippleJob();
+            if (s_RippleTex != null) surfaceMat.SetTexture("_RippleTex", s_RippleTex);   // else Update assigns it when ready
+            m_WaveL = surfaceMat.GetFloat("_WaveLength"); m_WaveA = surfaceMat.GetFloat("_WaveHeight");
+            m_WaveDir = surfaceMat.GetFloat("_WaveDir"); m_WaveChop = surfaceMat.GetFloat("_Choppiness");
+            m_WaveTime = surfaceMat.GetFloat("_WaveTimeScale");
             MeshKit.Spawn("WaterSurface", BuildSurface(room.ceilingPolygon, SurfaceY), surfaceMat, transform);
 
             var volMat = UDFAssets.New(UDFAssets.WaterVolume);
@@ -46,6 +52,7 @@ namespace UpsideDownFishing
             BuildBubbles(room);
             BuildMarineSnow(room);
             BuildWallCaustics(room);
+            BuildFloorCaustics(room);
             BuildAirBubbles(room);
         }
 
@@ -78,6 +85,169 @@ namespace UpsideDownFishing
             }
             var go = MeshKit.Spawn("WallCaustics", k.Build("WallCaustics"), UDFAssets.New(UDFAssets.WallCaustics), transform);
             go.GetComponent<MeshRenderer>().receiveShadows = false;
+        }
+
+        /// <summary>
+        /// Soft patches of sea light on the real floor and on top of scanned furniture (additive, like the
+        /// wall caustics; the depth occluders hide the floor under the furniture). Vertex red carries the
+        /// distance below the water / 4, which dims the light the further down it falls.
+        /// </summary>
+        void BuildFloorCaustics(RoomModel room)
+        {
+            var k = new MeshKit();
+            void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+            {
+                int s = k.v.Count;
+                foreach (var q in new[] { a, b, c, d })
+                    k.Add(q, new Color(Mathf.Clamp01((SurfaceY - q.y) / 4f), 0, 0, 1), Vector3.up, new Vector2(q.x, q.z));
+                k.Tri(s, s + 1, s + 2); k.Tri(s, s + 2, s + 3);
+            }
+
+            // floor: the room outline, just above the real floor
+            var poly = room.ceilingPolygon;
+            var tris = Geometry.Triangulate(poly);
+            float fy = room.floorY + 0.004f;
+            var floorCol = new Color(Mathf.Clamp01((SurfaceY - fy) / 4f), 0, 0, 1);
+            int f0 = k.v.Count;
+            foreach (var pt in poly) k.Add(new Vector3(pt.x, fy, pt.y), floorCol, Vector3.up, pt);
+            for (int i = 0; i < tris.Count; i += 3) k.Tri(f0 + tris[i], f0 + tris[i + 1], f0 + tris[i + 2]);
+
+            // furniture: the box face that points up (scene boxes can come in any axis order)
+            foreach (var o in room.obstacles)
+            {
+                Vector3[] ax = { o.rotation * Vector3.right, o.rotation * Vector3.up, o.rotation * Vector3.forward };
+                float[] half = { o.size.x * 0.5f, o.size.y * 0.5f, o.size.z * 0.5f };
+                int up = 0;
+                for (int i = 1; i < 3; i++) if (Mathf.Abs(ax[i].y) > Mathf.Abs(ax[up].y)) up = i;
+                if (Mathf.Abs(ax[up].y) < 0.85f) continue;                         // not lying flat
+                Vector3 n = ax[up] * Mathf.Sign(ax[up].y);
+                Vector3 top = o.center + n * (half[up] + 0.01f);
+                if (top.y > SurfaceY - 0.1f) continue;
+                int u = (up + 1) % 3, w = (up + 2) % 3;
+                Vector3 du = ax[u] * half[u], dw = ax[w] * half[w];
+                Quad(top - du - dw, top + du - dw, top + du + dw, top - du + dw);
+            }
+
+            var mat = UDFAssets.New(UDFAssets.WallCaustics);
+            mat.SetFloat("_Floor", 1f);
+            mat.SetFloat("_Intensity", 0.55f);
+            mat.SetFloat("_Falloff", 2.6f);
+            mat.SetFloat("_Scale", 1.5f);
+            mat.renderQueue = 3004;   // before the wall caustics / water
+            var go = MeshKit.Spawn("FloorCaustics", k.Build("FloorCaustics"), mat, transform);
+            go.GetComponent<MeshRenderer>().receiveShadows = false;
+        }
+
+        // ---- capillary ripple slope map (RG = d(height)/du, d(height)/dv, 0.5 = flat)
+        // Built on a worker thread (512x512 x 40 waves would hitch the main thread), uploaded when ready.
+        const int RippleN = 512;
+        static Texture2D s_RippleTex;
+        static Color32[] s_RipplePx;
+        static System.Threading.Tasks.Task s_RippleJob;
+        Material m_SurfaceMat;
+
+        void Awake() => StartRippleJob();
+
+        static void StartRippleJob()
+        {
+            if (s_RippleJob == null && s_RippleTex == null)
+                s_RippleJob = System.Threading.Tasks.Task.Run(() => s_RipplePx = ComputeRipples(RippleN));
+        }
+
+        void Update()
+        {
+            if (s_RippleTex == null && s_RippleJob != null && s_RippleJob.IsCompleted && s_RipplePx != null)
+            {
+                s_RippleTex = new Texture2D(RippleN, RippleN, TextureFormat.RGBA32, true, true)
+                {
+                    name = "UDF_CapillaryRipples",
+                    wrapMode = TextureWrapMode.Repeat,
+                    filterMode = FilterMode.Trilinear,
+                    anisoLevel = 8,
+                };
+                s_RippleTex.SetPixels32(s_RipplePx);
+                s_RippleTex.Apply(true, true);   // mip chain (mips average the slope: correct far-away smoothing)
+                s_RipplePx = null;
+            }
+            if (s_RippleTex != null && m_SurfaceMat != null && m_SurfaceMat.GetTexture("_RippleTex") != s_RippleTex)
+                m_SurfaceMat.SetTexture("_RippleTex", s_RippleTex);
+        }
+
+        /// <summary>
+        /// Tileable capillary ripples: waves whose wave vectors are whole cycles per tile (seamless wrap), from
+        /// broad wavelets to fine ones (6..70 cycles per tile), amplitude falling with frequency. Most are
+        /// peaked (exp-sine) so the crests are sharp lines like real wind ripples rather than soft blobs.
+        /// </summary>
+        static Color32[] ComputeRipples(int N)
+        {
+            const int Waves = 40;
+            var rnd = new System.Random(1234);
+            var kx = new int[Waves]; var ky = new int[Waves]; var amp = new float[Waves]; var ph = new float[Waves]; var chop = new float[Waves];
+            for (int i = 0; i < Waves; i++)
+            {
+                float f = Mathf.Lerp(6f, 70f, Mathf.Pow(i / (Waves - 1f), 1.5f));
+                // mostly along a prevailing wind, some cross-chop
+                float ang = (float)(rnd.NextDouble() < 0.7 ? 0.5 + (rnd.NextDouble() - 0.5) * 1.4 : rnd.NextDouble() * Mathf.PI * 2.0);
+                kx[i] = Mathf.RoundToInt(Mathf.Cos(ang) * f);
+                ky[i] = Mathf.RoundToInt(Mathf.Sin(ang) * f);
+                if (kx[i] == 0 && ky[i] == 0) kx[i] = 6;
+                float k = Mathf.Sqrt(kx[i] * kx[i] + ky[i] * ky[i]);
+                amp[i] = 1f / Mathf.Pow(k, 1.35f) * (0.6f + 0.8f * (float)rnd.NextDouble());
+                ph[i] = (float)rnd.NextDouble() * Mathf.PI * 2f;
+                chop[i] = rnd.NextDouble() < 0.75 ? 1.8f : 0f;
+            }
+            var gx = new float[N * N]; var gy = new float[N * N];
+            float max = 1e-6f;
+            for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++)
+            {
+                float u = x / (float)N, v = y / (float)N, sx = 0f, sy = 0f;
+                for (int i = 0; i < Waves; i++)
+                {
+                    float a = 2f * Mathf.PI * (kx[i] * u + ky[i] * v) + ph[i];
+                    // d/da of exp(c(sin a - 1)) = c cos a exp(...); plain sine when c = 0
+                    float d = chop[i] > 0f ? chop[i] * Mathf.Cos(a) * Mathf.Exp(chop[i] * (Mathf.Sin(a) - 1f)) : Mathf.Cos(a);
+                    float c = d * amp[i];
+                    sx += c * kx[i]; sy += c * ky[i];
+                }
+                gx[y * N + x] = sx; gy[y * N + x] = sy;
+                max = Mathf.Max(max, Mathf.Abs(sx), Mathf.Abs(sy));
+            }
+            // a few extreme crests set the max: normalise to a high percentile instead and clip the rest
+            float scale = 1f / (max * 0.6f);
+            var px = new Color32[N * N];
+            for (int i = 0; i < px.Length; i++)
+                px[i] = new Color32((byte)Mathf.RoundToInt(Mathf.Clamp01(gx[i] * scale * 0.5f + 0.5f) * 255f),
+                                    (byte)Mathf.RoundToInt(Mathf.Clamp01(gy[i] * scale * 0.5f + 0.5f) * 255f), 128, 255);
+            return px;
+        }
+
+        // ---- CPU copy of the shader's big waves (UDF_CeilingWater.shader: Waves / vert), so things that float
+        // on the surface (the bobber) ride the same swell the player sees.
+        float m_WaveL = 2.2f, m_WaveA = 0.055f, m_WaveDir = 25f, m_WaveChop = 1.3f, m_WaveTime = 0.7f;
+
+        static void AddWave(Vector2 xz, float dirDeg, float wavelength, float amp, float t, float chop, float timeScale, ref float h)
+        {
+            float r = dirDeg * Mathf.Deg2Rad;
+            float k = 2f * Mathf.PI / wavelength;
+            float w = Mathf.Sqrt(9.81f * k) * timeScale;
+            float ph = k * (Mathf.Cos(r) * xz.x + Mathf.Sin(r) * xz.y) - w * t;
+            h += amp * Mathf.Exp(chop * (Mathf.Sin(ph) - 1f));
+        }
+
+        /// <summary>Height of the (displaced) water surface at a point, ignoring the rim lip near the walls.</summary>
+        public float SurfaceYAt(float x, float z)
+        {
+            if (Room == null) return 0f;
+            float t = Time.timeSinceLevelLoad, h = 0f, L = m_WaveL, A = m_WaveA, d = m_WaveDir;
+            var xz = new Vector2(x, z);
+            AddWave(xz, d, L, A, t, m_WaveChop, m_WaveTime, ref h);
+            AddWave(xz, d + 38, L * 0.61f, A * 0.55f, t, m_WaveChop, m_WaveTime, ref h);
+            AddWave(xz, d - 47, L * 0.43f, A * 0.38f, t, m_WaveChop, m_WaveTime, ref h);
+            AddWave(xz, d + 101, L * 0.29f, A * 0.22f, t, m_WaveChop, m_WaveTime, ref h);
+            AddWave(xz, d - 152, L * 0.19f, A * 0.13f, t, m_WaveChop, m_WaveTime, ref h);
+            AddWave(xz, d + 12, L * 2.4f, A * 0.8f, t, m_WaveChop, m_WaveTime, ref h);
+            return SurfaceY - (h - A * 0.5f);   // the shader displaces toward the viewer (down)
         }
 
         /// <summary>Shared underwater fog/light (UDF_Underwater.hlsl) matches the sea volume.</summary>
